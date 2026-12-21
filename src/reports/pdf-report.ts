@@ -1,3 +1,4 @@
+import { pathToFileURL } from 'url';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -62,7 +63,10 @@ export function resolvePdfBrowser(
   exists: (path: string) => boolean = fs.existsSync,
 ): PdfBrowserResolution {
   const candidates = getPdfBrowserCandidates(platform, configuredBrowserPath);
-  const browserPath = candidates.find((candidate) => exists(candidate));
+  const paths = platform === 'win32' ? path.win32 : path.posix;
+  const browserPath = candidates.find(
+    (candidate) => paths.isAbsolute(candidate) && exists(candidate),
+  );
   return { browserPath, candidates };
 }
 
@@ -84,10 +88,11 @@ export function buildPdfBrowserArgs(
     '--disable-gpu',
     '--no-first-run',
     '--no-default-browser-check',
-    '--allow-file-access-from-files',
+    '--disable-background-networking',
+    '--disable-extensions',
     '--no-pdf-header-footer',
     `--print-to-pdf=${pdfPath}`,
-    pathToFileUrl(htmlPath),
+    pathToFileURL(htmlPath).href,
   ];
 }
 
@@ -111,24 +116,16 @@ export async function renderHtmlToPdf(
 
   try {
     fs.writeFileSync(htmlPath, html, 'utf8');
-    const args = buildPdfBrowserArgs(htmlPath, pdfPath);
+    const output = path.join(tempDir, 'report.pdf');
+    const args = buildPdfBrowserArgs(htmlPath, output);
+    args.unshift('--user-data-dir=' + path.join(tempDir, 'profile'));
     await execFileAsync(browserPath, args, { timeout: 30000 });
 
-    if (!fs.existsSync(pdfPath)) {
+    if (!fs.existsSync(output) || !fs.statSync(output).size) {
       throw new Error('Browser did not produce PDF file.');
     }
+    await fs.promises.copyFile(output, pdfPath);
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
-}
-
-function pathToFileUrl(filePath: string): string {
-  const normalized = path.resolve(filePath).split(path.sep).join('/');
-  // Each segment is encoded separately: encodeURI leaves '#', '?' and '%'
-  // untouched, which truncates the URL for paths containing those characters.
-  const encoded = normalized
-    .split('/')
-    .map((segment) => encodeURIComponent(segment))
-    .join('/');
-  return `file://${encoded.startsWith('/') ? encoded : `/${encoded}`}`;
 }

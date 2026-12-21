@@ -172,12 +172,13 @@ describe('DashboardProvider', () => {
         scanNodeModules: false,
         reportFormat: 'markdown',
         enableOsvScan: true,
+        enableGithubLookup: false,
         maxHistoryItems: 10,
       },
     });
   });
 
-  it('sendSettings includes all seven config keys', () => {
+  it('sendSettings includes all dashboard config keys', () => {
     const harness = createHarness();
 
     (harness.provider as any).sendSettings();
@@ -193,6 +194,7 @@ describe('DashboardProvider', () => {
     expect(settings).toHaveProperty('scanNodeModules');
     expect(settings).toHaveProperty('reportFormat');
     expect(settings).toHaveProperty('enableOsvScan');
+    expect(settings).toHaveProperty('enableGithubLookup');
     expect(settings).toHaveProperty('maxHistoryItems');
   });
 

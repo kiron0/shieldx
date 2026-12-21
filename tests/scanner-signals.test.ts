@@ -145,7 +145,7 @@ describe('manifest signals', () => {
       name: 'compromised',
       publisher: 'test',
       version: '1.0.0',
-      dependencies: { 'ua-parser-js': '0.7.30' },
+      dependencies: { 'ua-parser-js': '0.7.29' },
     });
 
     const result = await analyzePackage(ext);

@@ -17,6 +17,7 @@ import { ReportCache } from './report-cache';
 
 export interface ScanCoreOptions {
   osvEnabled?: boolean;
+  githubEnabled?: boolean;
   includeNodeModules?: boolean;
   vscodeVersion?: string;
   concurrency?: number;
@@ -37,16 +38,33 @@ export interface ScanCoreOptions {
   patternFingerprint?: string;
 }
 
+function cacheFingerprint(options: ScanCoreOptions): string {
+  if (
+    !options.patternFingerprint ||
+    options.osvEnabled ||
+    options.githubEnabled
+  )
+    return '';
+  return JSON.stringify([
+    options.patternFingerprint,
+    !!options.includeNodeModules,
+    options.useBuiltInPatterns !== false,
+    options.vscodeVersion,
+  ]);
+}
+
 export const DEFAULT_SCAN_CONCURRENCY = 4;
 
-interface LocalAnalysis {
-  ext: InstalledExtension;
-  packageResult: PackageAnalysisResult;
-  codeResult: Awaited<ReturnType<typeof analyzeCode>>;
-  depResult: Awaited<ReturnType<typeof analyzeDependencies>>;
-  pubResult: Awaited<ReturnType<typeof checkPublisherReputation>>;
-  cachedReport?: ExtensionSecurityReport;
-}
+type LocalAnalysis =
+  | { ext: InstalledExtension; cachedReport: ExtensionSecurityReport }
+  | {
+      ext: InstalledExtension;
+      packageResult: PackageAnalysisResult;
+      codeResult: Awaited<ReturnType<typeof analyzeCode>>;
+      depResult: Awaited<ReturnType<typeof analyzeDependencies>>;
+      pubResult: Awaited<ReturnType<typeof checkPublisherReputation>>;
+      cachedReport?: undefined;
+    };
 
 function buildReport(
   ext: InstalledExtension,
@@ -61,7 +79,8 @@ function buildReport(
     ...codeResult.riskFactors,
     ...depResult.riskFactors,
     ...pubResult.riskFactors,
-    ...osvFactors,
+    ...osvFactors.filter((f) => f.id !== 'osv-incomplete'),
+    ...osvFactors.filter((f) => f.id === 'osv-incomplete').slice(0, 1),
   ];
   const allTrustSignals: TrustSignal[] = [
     ...packageResult.trustSignals,
@@ -123,7 +142,7 @@ export async function scanExtensionCore(
 ): Promise<ExtensionSecurityReport> {
   throwIfCancelled(options.token);
 
-  const cached = options.cache?.get(options.patternFingerprint ?? '', ext);
+  const cached = options.cache?.get(cacheFingerprint(options), ext);
   if (cached) {
     info(`Scanning: ${ext.id} (reused cached result)`);
     return cached;
@@ -140,6 +159,7 @@ export async function scanExtensionCore(
     ext.installPath,
     packageResult.detectedCapabilities,
     {
+      token: options.token,
       includeNodeModules: options.includeNodeModules === true,
       patterns: options.patterns,
       excludePatterns: options.excludePatterns,
@@ -150,7 +170,9 @@ export async function scanExtensionCore(
 
   const [depResult, pubResult] = await Promise.all([
     analyzeDependencies(ext.installPath, packageResult.extensionDependencies),
-    checkPublisherReputation(ext, options.token),
+    options.githubEnabled
+      ? checkPublisherReputation(ext, options.token)
+      : { trustSignals: [], riskFactors: [] },
   ]);
   throwIfCancelled(options.token);
 
@@ -159,6 +181,7 @@ export async function scanExtensionCore(
     options,
   );
 
+  throwIfCancelled(options.token);
   const report = buildReport(
     ext,
     packageResult,
@@ -169,7 +192,7 @@ export async function scanExtensionCore(
   );
   reportRisk(ext, report);
 
-  options.cache?.set(options.patternFingerprint ?? '', ext, report);
+  options.cache?.set(cacheFingerprint(options), ext, report);
 
   return report;
 }
@@ -178,18 +201,14 @@ async function queryOsvForDependencies(
   dependencies: Array<{ name: string; version: string; isDev: boolean }>,
   options: ScanCoreOptions,
 ): Promise<RiskFactor[]> {
-  if (options.osvEnabled === false) return [];
+  if (!options.osvEnabled) return [];
 
   // Only shipped (runtime) dependencies matter: devDependencies are not
   // installed with the extension and would only add noise.
   const runtimeDeps = dependencies.filter((dep) => !dep.isDev);
   if (runtimeDeps.length === 0) return [];
 
-  try {
-    return await queryOsvVulnerabilities(runtimeDeps, options.token);
-  } catch {
-    return [];
-  }
+  return queryOsvVulnerabilities(runtimeDeps, options.token);
 }
 
 /**
@@ -204,6 +223,7 @@ export async function scanExtensionsCore(
   extensions: InstalledExtension[],
   options: ScanCoreOptions = {},
 ): Promise<SecuritySummary> {
+  throwIfCancelled(options.token);
   const reports: ExtensionSecurityReport[] = [];
   const total = extensions.length;
 
@@ -222,7 +242,11 @@ export async function scanExtensionsCore(
 
   const concurrency = Math.max(
     1,
-    Math.min(options.concurrency ?? DEFAULT_SCAN_CONCURRENCY, total),
+    Math.min(
+      Math.floor(options.concurrency || DEFAULT_SCAN_CONCURRENCY),
+      total,
+      16,
+    ),
   );
 
   const analyses: Array<LocalAnalysis | undefined> = new Array(total);
@@ -237,15 +261,11 @@ export async function scanExtensionsCore(
       if (index >= total) return;
 
       const ext = extensions[index];
-      const cached = options.cache?.get(options.patternFingerprint ?? '', ext);
+      const cached = options.cache?.get(cacheFingerprint(options), ext);
       if (cached) {
         info(`Scanning: ${ext.id} (reused cached result)`);
         analyses[index] = {
           ext,
-          packageResult: undefined as never,
-          codeResult: undefined as never,
-          depResult: undefined as never,
-          pubResult: undefined as never,
           cachedReport: cached,
         };
         completed++;
@@ -260,6 +280,7 @@ export async function scanExtensionsCore(
         ext.installPath,
         packageResult.detectedCapabilities,
         {
+          token: options.token,
           includeNodeModules: options.includeNodeModules === true,
           patterns: options.patterns,
           excludePatterns: options.excludePatterns,
@@ -271,7 +292,9 @@ export async function scanExtensionsCore(
           ext.installPath,
           packageResult.extensionDependencies,
         ),
-        checkPublisherReputation(ext, options.token),
+        options.githubEnabled
+          ? checkPublisherReputation(ext, options.token)
+          : { trustSignals: [], riskFactors: [] },
       ]);
 
       analyses[index] = {
@@ -299,7 +322,7 @@ export async function scanExtensionsCore(
 
   // Phase 2: one OSV batch for every runtime dependency of every extension.
   const osvByDependency = new Map<string, RiskFactor[]>();
-  if (options.osvEnabled !== false) {
+  if (options.osvEnabled) {
     const runtimeDeps = new Map<string, { name: string; version: string }>();
     for (const analysis of analyses) {
       if (!analysis || analysis.cachedReport) continue;
@@ -313,23 +336,20 @@ export async function scanExtensionsCore(
     }
 
     if (runtimeDeps.size > 0) {
-      try {
-        const factors = await queryOsvVulnerabilities(
-          [...runtimeDeps.values()],
-          options.token,
-        );
-        for (const factor of factors) {
-          const key = (factor.evidence?.[0] ?? '').split(' ')[0];
-          const bucket = osvByDependency.get(key) ?? [];
-          bucket.push(factor);
-          osvByDependency.set(key, bucket);
-        }
-      } catch {
-        void 0;
+      const factors = await queryOsvVulnerabilities(
+        [...runtimeDeps.values()],
+        options.token,
+      );
+      for (const factor of factors) {
+        const key = factor.evidence?.[0] ?? '';
+        const bucket = osvByDependency.get(key) ?? [];
+        bucket.push(factor);
+        osvByDependency.set(key, bucket);
       }
     }
   }
 
+  throwIfCancelled(options.token);
   // Phase 3: aggregate the risk score per extension.
   for (const analysis of analyses) {
     if (!analysis) continue;
@@ -355,7 +375,7 @@ export async function scanExtensionsCore(
       osvFactors,
     );
     reportRisk(analysis.ext, report);
-    options.cache?.set(options.patternFingerprint ?? '', analysis.ext, report);
+    options.cache?.set(cacheFingerprint(options), analysis.ext, report);
     reports.push(report);
   }
 

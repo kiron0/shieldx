@@ -34,15 +34,15 @@ export const SUSPICIOUS_PATTERNS: SuspiciousPattern[] = [
     severity: 'low',
     points: 6,
     patterns: [
-      /require\s*\(\s*['"]child_process['"]\s*\)/,
-      /from\s+['"]child_process['"]/,
+      /require\s*\(\s*['"](?:node:)?child_process['"]\s*\)/,
+      /from\s+['"](?:node:)?child_process['"]/,
       /child_process\.exec\s*\(/,
       /child_process\.spawn\s*\(/,
       /child_process\.execSync\s*\(/,
       /child_process\.execFile\s*\(/,
       /\.exec\s*\(\s*['"`][^'"`]*[|;&]/,
     ],
-    hints: ['child_process', '.exec(', '.spawn(', '.execsync(', '.execfile('],
+    hints: ['child_process', '.exec', '.spawn(', '.execsync(', '.execfile('],
   },
   {
     id: 'network-access',
@@ -51,8 +51,8 @@ export const SUSPICIOUS_PATTERNS: SuspiciousPattern[] = [
     severity: 'low',
     points: 3,
     patterns: [
-      /require\s*\(\s*['"](?:https?|net|request|axios|got|node-fetch|undici)['"]\s*\)/,
-      /from\s+['"](?:https?|net|request|axios|got|node-fetch|undici)['"]/,
+      /require\s*\(\s*['"](?:node:)?(?:https?|net|request|axios|got|node-fetch|undici)['"]\s*\)/,
+      /from\s+['"](?:node:)?(?:https?|net|request|axios|got|node-fetch|undici)['"]/,
       /(?<![\w$.])fetch\s*\(/,
       /axios\s*[.(]/,
       /http\.request\s*\(/,
@@ -61,12 +61,15 @@ export const SUSPICIOUS_PATTERNS: SuspiciousPattern[] = [
       /net\.createConnection\s*\(/,
     ],
     hints: [
-      'fetch(',
+      'fetch',
+      'net',
+      'got',
+      'undici',
       'axios',
       'http',
       'net.connect',
       'createconnection',
-      'request(',
+      'request',
     ],
   },
   {
@@ -76,7 +79,7 @@ export const SUSPICIOUS_PATTERNS: SuspiciousPattern[] = [
     severity: 'low',
     points: 2,
     patterns: [/process\.env/],
-    hints: ['process.env'],
+    hints: ['env'],
   },
   {
     id: 'filesystem-access',
@@ -85,8 +88,8 @@ export const SUSPICIOUS_PATTERNS: SuspiciousPattern[] = [
     severity: 'low',
     points: 2,
     patterns: [
-      /require\s*\(\s*['"]fs['"]\s*\)/,
-      /from\s+['"]fs['"]/,
+      /require\s*\(\s*['"](?:node:)?fs(?:\/promises)?['"]\s*\)/,
+      /from\s+['"](?:node:)?fs(?:\/promises)?['"]/,
       /fs\.readFile/,
       /fs\.writeFile/,
       /fs\.readdir/,
@@ -94,19 +97,12 @@ export const SUSPICIOUS_PATTERNS: SuspiciousPattern[] = [
       /fs\.writeFileSync/,
       /workspace\.fs/,
     ],
-    hints: [
-      'fs.read',
-      'fs.write',
-      'fs.readdir',
-      'require("fs"',
-      "'fs'",
-      'workspace.fs',
-    ],
+    hints: ['fs'],
   },
   {
     id: 'dynamic-exec',
     name: 'Dynamic code execution',
-    description: 'Uses eval() or new Function().',
+    description: 'Uses eval or the Function constructor.',
     severity: 'low',
     points: 6,
     patterns: [
@@ -116,7 +112,7 @@ export const SUSPICIOUS_PATTERNS: SuspiciousPattern[] = [
       /setInterval\s*\(\s*['"`]/,
       /\bFunction\s*\(\s*['"`]return/,
     ],
-    hints: ['eval(', 'new function', 'settimeout(', 'setinterval('],
+    hints: ['eval', 'function', 'settimeout', 'setinterval'],
   },
   {
     id: 'obfuscation',
@@ -140,7 +136,7 @@ export const SUSPICIOUS_PATTERNS: SuspiciousPattern[] = [
       /eval\s*\(\s*function\s*\(\s*p\s*,\s*a\s*,\s*c\s*,\s*k\s*,\s*e\s*,\s*d\s*\)/,
       /}\s*\(\s*'[^']*'\s*\.split\s*\(\s*'[|,]'\s*\)\s*,\s*\d+\s*,\s*\d+\s*,\s*'[^']*'\s*\.split\s*\(\s*'[|,]'\s*\)/,
     ],
-    hints: ['split(', 'function('],
+    hints: ['split', 'function'],
   },
   {
     id: 'string-decode',
@@ -149,7 +145,7 @@ export const SUSPICIOUS_PATTERNS: SuspiciousPattern[] = [
     severity: 'medium',
     points: 10,
     patterns: [
-      /var\s+_\w+\s*=\s*\[[\s\S]*?\];\s*function\s+_\w+\s*\(/,
+      /var\s+_\w+\s*=\s*\[[\s\S]{0,8192}?\];\s*function\s+_\w+\s*\(/,
       /_0x[a-f0-9]{4,6}\s*=\s*function\s*\(/,
     ],
   },
@@ -162,20 +158,20 @@ export const SUSPICIOUS_PATTERNS: SuspiciousPattern[] = [
     patterns: [
       // The negative lookahead keeps the literal pattern sources of security
       // scanners from matching themselves.
-      /(?<!\\)\.onion(?![(\w\\])/,
-      /(?<!\\)requestbin\.(?![(\w\\])/,
-      /(?<!\\)webhook\.site(?![(\w\\])/,
-      /(?<!\\)canarytokens\.(?![(\w\\])/,
-      /(?<!\\)interact\.sh(?![(\w\\])/,
-      /(?<!\\)burpcollaborator(?![(\w\\])/,
+      /(?<!\\)\.onion(?![(\w\\])/i,
+      /(?<!\\)requestbin\.[a-z]{2,}\b/i,
+      /(?<!\\)webhook\.site(?![(\w\\])/i,
+      /(?<!\\)canarytokens\.[a-z]{2,}\b/i,
+      /(?<!\\)interact\.sh(?![(\w\\])/i,
+      /(?<!\\)burpcollaborator(?![(\w\\])/i,
     ],
     hints: [
-      '.onion',
+      'onion',
       'requestbin',
-      'webhook.site',
+      'webhook',
       'canarytokens',
-      'interact.sh',
-      'burpcollaborator',
+      'interact',
+      'collaborator',
     ],
   },
   {
@@ -198,7 +194,7 @@ export const SUSPICIOUS_PATTERNS: SuspiciousPattern[] = [
       /curl\s+.*-o\b/,
       /curl\s+.*--output\b/,
     ],
-    hints: ['wget', 'curl', '.download('],
+    hints: ['wget', 'curl', '.download'],
   },
   {
     id: 'encoded-payload',
@@ -210,7 +206,7 @@ export const SUSPICIOUS_PATTERNS: SuspiciousPattern[] = [
       /['"]\\x[0-9a-fA-F]{50,}['"]/,
       /String\.fromCharCode\s*\(\s*0x[0-9a-fA-F]{2}/,
     ],
-    hints: ['\\\\x', 'fromcharcode'],
+    hints: ['\\x', 'fromcharcode'],
   },
   {
     id: 'api-key-steal',
@@ -230,7 +226,7 @@ export const SUSPICIOUS_PATTERNS: SuspiciousPattern[] = [
         'i',
       ),
     ],
-    hints: ['readfile', 'process.env', 'fetch', 'axios', 'http', 'atob('],
+    hints: ['readfile', 'env', 'fetch', 'axios', 'http', 'atob('],
   },
   {
     id: 'code-exfil',
@@ -283,8 +279,8 @@ export const SUSPICIOUS_PATTERNS: SuspiciousPattern[] = [
     patterns: [
       /writeFile(?:Sync)?\s*\(\s*['"`][^'"`]*\.(?:ts|tsx|js|jsx|mjs|cjs|json|py|rb|sh|yml|yaml)['"`]/,
       /writeFile(?:Sync)?\s*\(\s*['"`][^'"`]*(?:src|dist|build|lib|app)[/\\][^'"`]*['"`]/i,
-      /appendFile(?:Sync)?\s*\(/,
-      /unlink(?:Sync)?\s*\(/,
+      /appendFile(?:Sync)?\s*\((?!\?)/,
+      /unlink(?:Sync)?\s*\((?!\?)/,
     ],
     hints: ['writefile', 'appendfile', 'unlink'],
   },
@@ -299,6 +295,6 @@ export const SUSPICIOUS_PATTERNS: SuspiciousPattern[] = [
       /\b(?:version|ver)\s*[:=]\s*['"`]v?(?:99|666|999)\.\d+\.\d+['"`]/i,
       /\b(?:version|ver)\s*[:=]\s*['"`]\d{4,}\.\d+\.\d+['"`]/i,
     ],
-    hints: ['version'],
+    hints: ['ver'],
   },
 ];

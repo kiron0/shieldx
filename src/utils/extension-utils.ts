@@ -1,5 +1,4 @@
-import * as fs from 'fs';
-import * as path from 'path';
+import { resolveIconDataUrl } from './icon-resolver';
 import { ExtensionDependency } from '../types';
 
 export interface InstalledExtension {
@@ -66,7 +65,6 @@ const WELL_KNOWN_CATEGORIES: Record<string, string[]> = {
 };
 
 const WELL_KNOWN_PUBLISHERS = new Set([
-  'ms-',
   'vscode',
   'github',
   'microsoft',
@@ -86,7 +84,6 @@ const WELL_KNOWN_PUBLISHERS = new Set([
   'ms-kubernetes-tools',
 ]);
 const CATEGORY_CACHE = new WeakMap<object, string>();
-const ICON_CACHE = new Map<string, string | undefined>();
 
 export function detectCategory(pkg: any): string {
   if (pkg && typeof pkg === 'object') {
@@ -125,36 +122,43 @@ export function detectCategory(pkg: any): string {
 
 export function getExtensionDependencies(pkg: any): ExtensionDependency[] {
   const deps = new Map<string, ExtensionDependency>();
-  const runtimeDeps = [
-    ...(Object.entries(pkg?.dependencies || {}) as Array<[string, string]>),
-    ...(Object.entries(pkg?.peerDependencies || {}) as Array<[string, string]>),
-  ];
-  const devDeps = Object.entries(pkg?.devDependencies || {}) as Array<
-    [string, string]
-  >;
-
-  for (const [name, version] of runtimeDeps) {
-    deps.set(name, { name, version, isDev: false });
-  }
-  for (const [name, version] of devDeps) {
-    if (deps.has(name)) continue;
-    deps.set(name, { name, version, isDev: true });
+  for (const field of [
+    'dependencies',
+    'optionalDependencies',
+    'peerDependencies',
+    'devDependencies',
+  ]) {
+    const entries = pkg?.[field];
+    if (!entries || typeof entries !== 'object' || Array.isArray(entries))
+      continue;
+    for (const [name, version] of Object.entries(entries)) {
+      if (
+        deps.has(name) ||
+        typeof version !== 'string' ||
+        name.length > 214 ||
+        !/^(?:@[\w.-]+\/)?[\w.-]+$/.test(name)
+      )
+        continue;
+      const safeVersion =
+        version.length <= 128 && /^[\w.*~^<>=| +\-]+$/.test(version)
+          ? version
+          : '[non-registry]';
+      deps.set(name, {
+        name,
+        version: safeVersion,
+        isDev: field === 'devDependencies',
+      });
+    }
   }
 
   return [...deps.values()];
 }
 
 export function isWellKnownPublisher(publisher: string): boolean {
-  const lower = publisher.toLowerCase();
-  for (const known of WELL_KNOWN_PUBLISHERS) {
-    if (
-      lower.startsWith(known.toLowerCase()) ||
-      lower === known.toLowerCase()
-    ) {
-      return true;
-    }
-  }
-  return false;
+  return (
+    typeof publisher === 'string' &&
+    WELL_KNOWN_PUBLISHERS.has(publisher.toLowerCase())
+  );
 }
 
 export function isWellKnownCategory(category: string): boolean {
@@ -172,35 +176,11 @@ export function getExtensionIconDataUrl(
   const icon = pkg?.icon;
   if (typeof icon !== 'string' || !icon.trim()) return undefined;
 
-  const fullPath = path.resolve(extensionPath, icon);
-  const cacheKey = `${fullPath}`;
-  if (ICON_CACHE.has(cacheKey)) {
-    return ICON_CACHE.get(cacheKey);
-  }
-
-  const ext = path.extname(fullPath).toLowerCase();
-  const mimeMap: Record<string, string> = {
-    '.png': 'image/png',
-    '.jpg': 'image/jpeg',
-    '.jpeg': 'image/jpeg',
-    '.svg': 'image/svg+xml',
-    '.webp': 'image/webp',
-  };
-  const mime = mimeMap[ext];
-  if (!mime || !fs.existsSync(fullPath)) {
-    ICON_CACHE.set(cacheKey, undefined);
-    return undefined;
-  }
-
-  try {
-    const data = fs.readFileSync(fullPath);
-    const dataUrl = `data:${mime};base64,${data.toString('base64')}`;
-    ICON_CACHE.set(cacheKey, dataUrl);
-    return dataUrl;
-  } catch {
-    ICON_CACHE.set(cacheKey, undefined);
-    return undefined;
-  }
+  return resolveIconDataUrl({
+    id: '',
+    installPath: extensionPath,
+    iconPath: icon,
+  });
 }
 
 export function getExtensionIconPath(pkg: any): string | undefined {
@@ -215,19 +195,22 @@ export function buildInstalledExtension(
   pkg: any,
 ): InstalledExtension {
   const [publisherFromId = '', nameFromId = ''] = id.split('.');
-  const publisher = pkg?.publisher || publisherFromId;
-  const name = pkg?.name || nameFromId;
+  const publisher =
+    publisherFromId ||
+    (typeof pkg?.publisher === 'string' ? pkg.publisher : '');
+  const name = nameFromId || (typeof pkg?.name === 'string' ? pkg.name : id);
   return {
     id,
     name,
     publisher,
-    version: pkg?.version || 'unknown',
-    displayName: pkg?.displayName,
-    description: pkg?.description,
+    version: typeof pkg?.version === 'string' ? pkg.version : 'unknown',
+    displayName:
+      typeof pkg?.displayName === 'string' ? pkg.displayName : undefined,
+    description:
+      typeof pkg?.description === 'string' ? pkg.description : undefined,
     marketplaceId: `${publisher}.${name}`,
     category: detectCategory(pkg),
     installPath,
-    iconDataUrl: getExtensionIconDataUrl(installPath, pkg),
     iconPath: getExtensionIconPath(pkg),
     packageJSON: pkg || {},
   };

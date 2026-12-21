@@ -1,5 +1,36 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import { CancellationState, throwIfCancelled } from './cancellation';
+
+export function insideRoot(root: string, file: string): boolean {
+  const relative = path.relative(root, file);
+  return (
+    !!relative &&
+    relative !== '..' &&
+    !relative.startsWith('..' + path.sep) &&
+    !path.isAbsolute(relative)
+  );
+}
+
+export async function resolveExtensionFile(
+  root: string,
+  file: string,
+): Promise<string | undefined> {
+  if (
+    !root ||
+    !file ||
+    path.isAbsolute(file) ||
+    !insideRoot(root, path.resolve(root, file))
+  )
+    return;
+  try {
+    const base = await fs.promises.realpath(root);
+    const target = await fs.promises.realpath(path.resolve(base, file));
+    if (insideRoot(base, target)) return target;
+  } catch {
+    return;
+  }
+}
 
 export function readJsonFile<T>(filePath: string): T | null {
   try {
@@ -80,6 +111,9 @@ export async function readFileContentAsync(
 export interface FindFilesOptions {
   includeNodeModules?: boolean;
   maxDepth?: number;
+  token?: CancellationState;
+  onSkipped?: () => void;
+  maxEntries?: number;
 }
 
 export function findFiles(
@@ -134,17 +168,22 @@ export async function findFilesAsync(
   const extensionSet = new Set(extensions.map((ext) => ext.toLowerCase()));
   const maxDepth = options.maxDepth ?? 15;
 
+  let remaining = options.maxEntries ?? Infinity;
   async function walk(currentDir: string, depth: number = 0): Promise<void> {
-    if (depth > maxDepth) return;
+    throwIfCancelled(options.token);
+    if (depth > maxDepth) return options.onSkipped?.();
     try {
       const entries = await fs.promises.readdir(currentDir, {
         withFileTypes: true,
       });
       for (const entry of entries) {
-        if (entry.name.startsWith('.')) continue;
-        if (entry.name === 'node_modules' && !options.includeNodeModules)
+        throwIfCancelled(options.token);
+        if (--remaining < 0) return options.onSkipped?.();
+        if (
+          entry.name === '.git' ||
+          (entry.name === 'node_modules' && !options.includeNodeModules)
+        )
           continue;
-
         const fullPath = path.join(currentDir, entry.name);
         if (entry.isDirectory()) {
           await walk(fullPath, depth + 1);
@@ -152,14 +191,18 @@ export async function findFilesAsync(
           const ext = path.extname(entry.name).toLowerCase();
           if (!extensionSet.has(ext)) continue;
           if (maxSizeBytes) {
-            const stat = await fs.promises.stat(fullPath);
-            if (stat.size > maxSizeBytes) continue;
+            const stat = await fs.promises.lstat(fullPath).catch(() => null);
+            if (!stat?.isFile() || stat.size > maxSizeBytes) {
+              options.onSkipped?.();
+              continue;
+            }
           }
           results.push(fullPath);
         }
       }
     } catch {
-      void 0;
+      throwIfCancelled(options.token);
+      options.onSkipped?.();
     }
   }
 
@@ -177,9 +220,14 @@ export async function readFileHeadAsync(
 ): Promise<string | null> {
   let handle: fs.promises.FileHandle | undefined;
   try {
-    handle = await fs.promises.open(filePath, 'r');
-    const buffer = Buffer.alloc(maxBytes);
-    const { bytesRead } = await handle.read(buffer, 0, maxBytes, 0);
+    handle = await fs.promises.open(
+      filePath,
+      fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK,
+    );
+    const stat = await handle.stat();
+    if (!stat.isFile()) return null;
+    const buffer = Buffer.alloc(Math.min(maxBytes, stat.size));
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
     return buffer.subarray(0, bytesRead).toString('utf-8');
   } catch {
     return null;

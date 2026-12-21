@@ -1,25 +1,13 @@
 import * as path from 'path';
 import { DetectedCapabilities, RiskFactor, TrustSignal } from '../types';
 import { SUSPICIOUS_PATTERNS } from '../rules/suspicious-patterns';
-import { findFilesAsync, readFileContentAsync } from '../utils/file-utils';
+import { CancellationState, throwIfCancelled } from '../utils/cancellation';
+import { findFilesAsync, readFileHeadAsync } from '../utils/file-utils';
 
 const FILE_SCAN_CONCURRENCY = 8;
 const MAX_FILE_BYTES = 1024 * 1024;
 const MAX_EVIDENCE_FILES = 3;
 const MAX_TOTAL_BYTES = 16 * 1024 * 1024;
-// Markers that show up in files which are collections of regular expressions
-// (security scanners, validators, parsers). Matching those files flags the
-// scanner itself instead of the extension.
-const PATTERN_COLLECTION_MARKERS = [
-  '(?',
-  '\\s',
-  '\\d',
-  '\\w',
-  '[a-z]',
-  'RegExp(',
-];
-const PATTERN_COLLECTION_THRESHOLD = 6;
-
 const LINE_SPLIT_REGEX = /\r?\n/;
 
 function isExcludedLine(
@@ -43,20 +31,25 @@ function matchesCustomPattern(
 }
 
 function looksLikePatternCollection(content: string): boolean {
-  let hits = 0;
-  for (const marker of PATTERN_COLLECTION_MARKERS) {
-    let index = content.indexOf(marker);
-    while (index !== -1) {
-      hits += 1;
-      if (hits >= PATTERN_COLLECTION_THRESHOLD) return true;
-      index = content.indexOf(marker, index + marker.length);
-    }
+  if (content.length > 64 * 1024 || !content.includes('const ')) return false;
+  let count = 0;
+  for (const raw of content.split(LINE_SPLIT_REGEX)) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (
+      !/^const\s+\w+\s*=\s*(?:\/(?:\\.|[^/\\])+\/[gimsuy]*|new RegExp\("(?:\\.|[^"\\])*"\));?$/.test(
+        line,
+      )
+    )
+      return false;
+    count++;
   }
-  return false;
+  return count >= 6;
 }
 
 export interface CodeAnalysisOptions {
   includeNodeModules?: boolean;
+  token?: CancellationState;
   /** User configured detection patterns (from shieldx.patterns). */
   patterns?: RegExp[];
   /** User configured suppression patterns (from shieldx.excludePatterns). */
@@ -85,14 +78,22 @@ export async function analyzeCode(
 
   const includeNodeModules = options.includeNodeModules === true;
 
+  let incomplete = false;
   const jsFiles = await findFilesAsync(
     extDir,
-    ['.js', '.ts', '.mjs', '.cjs'],
-    MAX_FILE_BYTES,
-    { includeNodeModules },
+    ['.js', '.ts', '.mjs', '.cjs', '.jsx', '.tsx', '.mts', '.cts'],
+    undefined,
+    {
+      includeNodeModules,
+      token: options.token,
+      maxEntries: 25000,
+      onSkipped: () => {
+        incomplete = true;
+      },
+    },
   );
 
-  if (jsFiles.length === 0) {
+  if (jsFiles.length === 0 && !incomplete) {
     trustSignals.push({
       id: 'no-js-files',
       title: 'No JavaScript files',
@@ -121,16 +122,26 @@ export async function analyzeCode(
   let patternCollectionFilesSkipped = 0;
 
   async function scanFile(file: string): Promise<void> {
-    if (bytesScanned >= MAX_TOTAL_BYTES) return;
-    if (saturated >= states.length) return;
+    throwIfCancelled(options.token);
 
-    const content = await readFileContentAsync(file);
+    const limit = Math.min(MAX_FILE_BYTES, MAX_TOTAL_BYTES - bytesScanned);
+    const raw = await readFileHeadAsync(file, limit + 1);
+    throwIfCancelled(options.token);
+    if (raw === null) {
+      incomplete = true;
+      return;
+    }
+    const available = Math.min(limit, MAX_TOTAL_BYTES - bytesScanned);
+    const size = Buffer.byteLength(raw);
+    if (size > available) incomplete = true;
+    const content =
+      size > available
+        ? Buffer.from(raw).subarray(0, available).toString()
+        : raw;
+    bytesScanned += Math.min(size, available);
     if (!content) return;
 
-    bytesScanned += content.length;
-
-    if (looksLikePatternCollection(content)) {
-      // The file is a collection of regular expressions, not running code.
+    if (!userPatterns.length && looksLikePatternCollection(content)) {
       patternCollectionFilesSkipped += 1;
       return;
     }
@@ -162,12 +173,12 @@ export async function analyzeCode(
 
     if (userPatterns.length > 0 && customEvidence.length < MAX_EVIDENCE_FILES) {
       const lines = content.split(LINE_SPLIT_REGEX);
-      for (const line of lines) {
+      for (const [index, line] of lines.entries()) {
         const trimmed = line.trim();
         if (!trimmed) continue;
         if (isExcludedLine(trimmed, excludePatterns)) continue;
         if (matchesCustomPattern(trimmed, userPatterns)) {
-          customEvidence.push(`${relativePath}: ${trimmed.slice(0, 120)}`);
+          customEvidence.push(`${relativePath}:${index + 1}`);
           if (customEvidence.length >= MAX_EVIDENCE_FILES) break;
         }
       }
@@ -183,14 +194,30 @@ export async function analyzeCode(
         fileIndex < jsFiles.length;
         fileIndex += workerCount
       ) {
-        if (bytesScanned >= MAX_TOTAL_BYTES || saturated >= states.length) {
+        if (bytesScanned >= MAX_TOTAL_BYTES) {
+          incomplete = true;
           return;
         }
+        if (
+          saturated >= states.length &&
+          (!userPatterns.length || customEvidence.length >= MAX_EVIDENCE_FILES)
+        )
+          return;
         await scanFile(jsFiles[fileIndex]);
       }
     },
   );
   await Promise.all(workers);
+  throwIfCancelled(options.token);
+  if (incomplete)
+    riskFactors.push({
+      id: 'partial-code-scan',
+      title: 'Incomplete source scan',
+      description:
+        'Some source files could not be fully read or exceeded scan limits. Review bundled code separately.',
+      severity: 'low',
+      points: 0,
+    });
 
   for (const state of states) {
     if (state.evidence.length === 0) continue;

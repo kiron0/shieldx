@@ -54,7 +54,9 @@ export function fetchJson<T>(
           finish(null, false);
           return;
         }
-        let data = '';
+        res.on('error', () => finish(null, false));
+        res.on('aborted', () => finish(null, false));
+        const chunks: Buffer[] = [];
         let size = 0;
         let aborted = false;
         res.on('data', (chunk: Buffer) => {
@@ -65,9 +67,11 @@ export function fetchJson<T>(
             finish(null, false);
             return;
           }
-          data += chunk;
+          chunks.push(chunk);
         });
         res.on('end', () => {
+          if (settled) return;
+          const data = Buffer.concat(chunks).toString('utf8');
           if (aborted) return;
           try {
             const parsed = JSON.parse(data) as T;
@@ -135,7 +139,9 @@ export function postJson<T>(
           finish(null);
           return;
         }
-        let data = '';
+        res.on('error', () => finish(null));
+        res.on('aborted', () => finish(null));
+        const chunks: Buffer[] = [];
         let size = 0;
         res.on('data', (chunk: Buffer) => {
           size += chunk.length;
@@ -144,9 +150,11 @@ export function postJson<T>(
             finish(null);
             return;
           }
-          data += chunk;
+          chunks.push(chunk);
         });
         res.on('end', () => {
+          if (settled) return;
+          const data = Buffer.concat(chunks).toString('utf8');
           if (!data.trim()) {
             finish(null);
             return;

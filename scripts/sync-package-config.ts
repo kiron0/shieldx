@@ -24,10 +24,7 @@ interface ExtensionPackageJson {
 function toLiteral(value: Record<string, string | undefined>): string {
   const entries = Object.entries(value)
     .filter(([, entryValue]) => entryValue !== undefined)
-    .map(
-      ([key, entryValue]) =>
-        `  ${key}: ${JSON.stringify(entryValue).replaceAll('"', "'")},`,
-    );
+    .map(([key, entryValue]) => `  ${key}: ${JSON.stringify(entryValue)},`);
 
   return `{\n${entries.join('\n')}\n}`;
 }

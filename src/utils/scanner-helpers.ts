@@ -127,7 +127,7 @@ export async function parsePnpmLockAsync(lockPath: string): Promise<number> {
 }
 
 async function readLockfileContent(lockPath: string): Promise<string | null> {
-  const stat = await fs.promises.stat(lockPath).catch(() => null);
+  const stat = await fs.promises.lstat(lockPath).catch(() => null);
   if (!stat || !stat.isFile()) return null;
   if (stat.size > MAX_LOCKFILE_BYTES) return null;
   return readFileContentAsync(lockPath);
@@ -170,9 +170,9 @@ export function parseVersion(version: string): ParsedVersion | null {
   const match = cleaned.match(/^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(.*)$/);
   if (!match) return null;
 
-  const prereleaseRaw = match[4] || '';
+  const prereleaseRaw = (match[4] || '').split('+')[0];
   // Wildcard ranges ("1.x", "*") do not describe a concrete version.
-  if (/[xX*]/.test(prereleaseRaw)) return null;
+  if (prereleaseRaw && !/^-[\w.-]+$/.test(prereleaseRaw)) return null;
 
   const prerelease = prereleaseRaw
     .replace(/^[-+]/, '')
@@ -208,6 +208,8 @@ export function compareVersions(a: ParsedVersion, b: ParsedVersion): number {
       if (leftNum !== rightNum) return leftNum - rightNum;
       continue;
     }
+    if (leftNum !== null) return -1;
+    if (rightNum !== null) return 1;
     if (left !== right) return left < right ? -1 : 1;
   }
 

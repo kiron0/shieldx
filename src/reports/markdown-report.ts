@@ -53,7 +53,7 @@ export function generateMarkdownReport(summary: {
   md += `**Generated:** ${date}\n`;
   md += `**Tool version:** ${EXT_CONFIG.version}\n`;
   if (summary.vscodeVersion)
-    md += `**IDE Version:** ${summary.vscodeVersion}\n`;
+    md += `**IDE Version:** ${escapeMarkdownCell(summary.vscodeVersion)}\n`;
   md += `\n---\n\n`;
   md += `## Summary\n\n`;
   md += `| Metric | Count |\n`;
@@ -72,18 +72,19 @@ export function generateMarkdownReport(summary: {
     );
     for (const ext of risky) {
       md += `### ${formatMarkdownExtensionLink(ext.name, ext.marketplaceId, ext.publisher)}\n\n`;
-      md += `- **Publisher:** ${ext.publisher}\n`;
-      md += `- **Version:** ${ext.version}\n`;
+      md += `- **Publisher:** ${escapeMarkdownCell(ext.publisher)}\n`;
+      md += `- **Version:** ${escapeMarkdownCell(ext.version)}\n`;
       if (ext.marketplaceId)
-        md += `- **Marketplace ID:** ${ext.marketplaceId}\n`;
-      if (ext.category) md += `- **Category:** ${ext.category}\n`;
+        md += `- **Marketplace ID:** ${escapeMarkdownCell(ext.marketplaceId)}\n`;
+      if (ext.category)
+        md += `- **Category:** ${escapeMarkdownCell(ext.category)}\n`;
       md += `- **Risk Score:** ${ext.riskScore}/100\n`;
       md += `- **Risk Level:** ${toTitleCase(ext.riskLevel)}\n\n`;
       md += `**Risk Factors:**\n`;
       for (const f of ext.riskFactors) {
-        md += `- ${f.title}: ${f.description}\n`;
+        md += `- ${escapeMarkdownCell(f.title)}: ${escapeMarkdownCell(f.description)}\n`;
       }
-      md += `\n**Recommendation:** ${ext.recommendation}\n\n`;
+      md += `\n**Recommendation:** ${escapeMarkdownCell(ext.recommendation)}\n\n`;
     }
   }
 
@@ -141,6 +142,7 @@ export function generateHtmlReport(summary: {
 <html lang="en">
 <head>
   <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
   <title>${EXT_CONFIG.name} Security Report</title>
   <style>
     ${getEmbeddedFontCss()}
@@ -178,7 +180,7 @@ export function generateHtmlReport(summary: {
   <div class="meta">
     <p><strong>Generated:</strong> ${date}</p>
     <p><strong>Tool version:</strong> ${EXT_CONFIG.version}</p>
-    ${summary.vscodeVersion ? `<p><strong>IDE Version:</strong> ${summary.vscodeVersion}</p>` : ''}
+    ${summary.vscodeVersion ? `<p><strong>IDE Version:</strong> ${escapeHtml(summary.vscodeVersion)}</p>` : ''}
   </div>
 
   <div class="summary">
@@ -271,19 +273,21 @@ export function generateCsvReport(summary: {
 }
 
 function escapeCsv(val: string): string {
-  let value = val;
+  let value = String(val ?? '');
   // Neutralize spreadsheet formula injection.
-  if (/^[=+\-@\t\r]/.test(value)) {
+  if (/^(?:\s*[=+\-@]|[\t\r\n])/.test(value)) {
     value = `'${value}`;
   }
-  if (value.includes(',') || value.includes('"') || value.includes('\n')) {
+  if (value.includes(',') || value.includes('"') || /[\r\n]/.test(value)) {
     return `"${value.replace(/"/g, '""')}"`;
   }
   return value;
 }
 
 function escapeMarkdownCell(value: string): string {
-  return String(value ?? '').replace(/\|/g, '\\|');
+  return String(value ?? '')
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/[\\|\[\]\x60*_<>!]/g, '\\$&');
 }
 
 function getMarketplaceUrl(
@@ -292,7 +296,7 @@ function getMarketplaceUrl(
   name: string,
 ): string {
   const itemName = marketplaceId || `${publisher}.${name}`;
-  return `https://marketplace.visualstudio.com/items?itemName=${encodeURIComponent(itemName)}`;
+  return `https://marketplace.visualstudio.com/items?itemName=${encodeURIComponent(itemName).replace(/\(/g, '%28').replace(/\)/g, '%29')}`;
 }
 
 function formatMarkdownExtensionLink(
@@ -300,7 +304,7 @@ function formatMarkdownExtensionLink(
   marketplaceId: string | undefined,
   publisher: string,
 ): string {
-  return `[${name}](${getMarketplaceUrl(marketplaceId, publisher, name)})`;
+  return `[${escapeMarkdownCell(name)}](${getMarketplaceUrl(marketplaceId, publisher, name)})`;
 }
 
 function renderHtmlReportIcon(name: string, iconDataUrl?: string): string {
@@ -365,6 +369,9 @@ function normalizeExportSummary(summary: {
     vscodeVersion: summary.vscodeVersion ?? '',
     reports: reports.map((report) => ({
       ...report,
+      installPath: undefined,
+      iconPath: undefined,
+      iconDataUrl: undefined,
       marketplaceUrl: getMarketplaceUrl(
         report.marketplaceId as string | undefined,
         String(report.publisher || ''),
@@ -451,7 +458,12 @@ export function generateSarifReport(summary: {
         locations: [
           {
             physicalLocation: {
-              artifactLocation: { uri: ext.installPath },
+              artifactLocation: {
+                uri:
+                  'extensions/' +
+                  encodeURIComponent(ext.publisher + '.' + ext.name) +
+                  '/package.json',
+              },
               region: { startLine: 1 },
             },
           },

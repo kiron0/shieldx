@@ -89,7 +89,7 @@ export function compileRegexList(
       try {
         return new RegExp(pattern, 'i');
       } catch {
-        console.warn(`[faah] Ignoring invalid ${kind} regex: ${pattern}`);
+        console.warn(`[ShieldX] Ignoring invalid ${kind} regex`);
         return null;
       }
     })

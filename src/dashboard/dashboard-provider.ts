@@ -19,7 +19,66 @@ import { readScanState, writeScanState } from '../utils/scan-state';
 import { stripIcons } from '../utils/summary-utils';
 import { EXT_CONFIG } from '../config';
 
+const formats = new Set(['markdown', 'json', 'csv', 'sarif', 'html', 'pdf']);
+
+export function validSetting(key: unknown, value: unknown): boolean {
+  switch (key) {
+    case 'autoScanOnStartup':
+    case 'scanNodeModules':
+    case 'warnOnHighRisk':
+    case 'enableOsvScan':
+    case 'enableGithubLookup':
+      return typeof value === 'boolean';
+    case 'minimumWarningLevel':
+      return (
+        typeof value === 'string' &&
+        ['moderate', 'high', 'critical'].includes(value)
+      );
+    case 'reportFormat':
+      return typeof value === 'string' && formats.has(value);
+    case 'maxHistoryItems':
+      return (
+        typeof value === 'number' &&
+        Number.isInteger(value) &&
+        value >= 5 &&
+        value <= 100
+      );
+    default:
+      return false;
+  }
+}
+
+function historyLimit(): number {
+  const limit = workspace
+    .getConfiguration('shieldx')
+    .get<number>('maxHistoryItems', 10);
+  return validSetting('maxHistoryItems', limit) ? limit : 10;
+}
+
 const HISTORY_KEY = `${EXT_CONFIG.name.toLowerCase()}.scanHistory`;
+
+function dashboardData(summary: SecuritySummary) {
+  return {
+    ...summary,
+    reports: summary.reports.map(
+      ({
+        installPath,
+        iconPath,
+        iconDataUrl,
+        extensionDependencies,
+        description,
+        ...report
+      }) => report,
+    ),
+  };
+}
+
+function dashboardHistory(history: ScanHistoryEntry[]) {
+  return history.map((entry) => ({
+    ...entry,
+    summary: entry.summary ? dashboardData(entry.summary) : undefined,
+  }));
+}
 
 export class DashboardProvider implements WebviewViewProvider {
   public static readonly viewType = `${EXT_CONFIG.name.toLowerCase()}.dashboard`;
@@ -51,6 +110,7 @@ export class DashboardProvider implements WebviewViewProvider {
     this._messageDisposable?.dispose();
     this._messageDisposable = webviewView.webview.onDidReceiveMessage(
       (message) => {
+        if (!message || typeof message.type !== 'string') return;
         switch (message.type) {
           case 'ready': {
             this.syncAllWebviewState();
@@ -73,14 +133,14 @@ export class DashboardProvider implements WebviewViewProvider {
             break;
           case 'navigate': {
             const extId = message.extensionId;
-            if (extId) {
+            if (typeof extId === 'string' && this.findReport(extId)) {
               commands.executeCommand('extension.open', extId);
             }
             break;
           }
           case 'requestIcon': {
             const extId = message.extensionId;
-            if (extId) {
+            if (typeof extId === 'string' && this.findReport(extId)) {
               this.sendIcon(extId);
             }
             break;
@@ -94,9 +154,6 @@ export class DashboardProvider implements WebviewViewProvider {
             this.sendIcons(ids);
             break;
           }
-          case 'saveHistory':
-            this.setHistory(message.history);
-            break;
           case 'requestClearHistory':
             void this.executeClearHistory();
             break;
@@ -114,7 +171,10 @@ export class DashboardProvider implements WebviewViewProvider {
             }
             break;
           case 'directExport':
-            if (message.format) {
+            if (
+              formats.has(message.format) &&
+              typeof message.historyId === 'string'
+            ) {
               void commands.executeCommand(
                 `${EXT_CONFIG.name.toLowerCase()}.exportSpecificReport`,
                 message.historyId,
@@ -126,17 +186,22 @@ export class DashboardProvider implements WebviewViewProvider {
             this.sendSettings();
             break;
           case 'updateSetting':
-            if (message.key) {
+            if (validSetting(message.key, message.value)) {
               void workspace
                 .getConfiguration(EXT_CONFIG.name.toLowerCase())
                 .update(message.key, message.value, true)
-                .then(() => {
-                  this.sendSettings();
-                });
+                .then(
+                  () => {
+                    if (message.key === 'maxHistoryItems')
+                      this.setHistory(this.getHistory());
+                    this.sendSettings();
+                  },
+                  () => this.sendSettings(),
+                );
             }
             break;
           case 'error':
-            console.error('Webview Client Error:', message.error);
+            console.error('ShieldX dashboard error');
             break;
         }
       },
@@ -145,8 +210,6 @@ export class DashboardProvider implements WebviewViewProvider {
     webviewView.webview.html = generateDashboardHtml(
       webviewView.webview.cspSource,
     );
-
-    this.syncAllWebviewState();
   }
 
   dispose(): void {
@@ -175,9 +238,20 @@ export class DashboardProvider implements WebviewViewProvider {
    */
   private sendIcons(extensionIds: string[]): void {
     if (extensionIds.length === 0) return;
-    const icons: Record<string, string> = {};
-    for (const extensionId of extensionIds) {
-      const report = this.findReport(extensionId);
+    const icons: Record<string, string> = Object.create(null);
+    const reports = new Map<string, ExtensionSecurityReport>();
+    const requested = new Set(extensionIds);
+    for (const summary of [
+      this._lastSummary,
+      ...this.getHistory().map((entry) => entry.summary),
+    ]) {
+      for (const report of summary?.reports ?? []) {
+        if (requested.has(report.id) && !reports.has(report.id))
+          reports.set(report.id, report);
+      }
+      if (reports.size === requested.size) break;
+    }
+    for (const [extensionId, report] of reports) {
       if (!report) continue;
       const dataUrl = resolveIconDataUrl(report);
       if (dataUrl) icons[extensionId] = dataUrl;
@@ -206,7 +280,7 @@ export class DashboardProvider implements WebviewViewProvider {
     const history = this.getHistory();
     this._view.webview.postMessage({
       type: 'history',
-      history,
+      history: dashboardHistory(history),
     });
 
     this.sendSettings();
@@ -217,7 +291,7 @@ export class DashboardProvider implements WebviewViewProvider {
       this._lastSummary = cached;
       this._view.webview.postMessage({
         type: 'scanResult',
-        data: cached,
+        data: dashboardData(cached),
       });
     } else if (history.length > 0 && history[0].summary) {
       this.syncCurrentScanStateFromHistory(history);
@@ -229,7 +303,10 @@ export class DashboardProvider implements WebviewViewProvider {
   updateResult(summary: SecuritySummary): void {
     this._lastSummary = summary;
     if (this._view) {
-      this._view.webview.postMessage({ type: 'scanResult', data: summary });
+      this._view.webview.postMessage({
+        type: 'scanResult',
+        data: dashboardData(summary),
+      });
     }
   }
 
@@ -272,14 +349,15 @@ export class DashboardProvider implements WebviewViewProvider {
         minimumWarningLevel: config.get<string>('minimumWarningLevel', 'high'),
         scanNodeModules: config.get<boolean>('scanNodeModules', false),
         reportFormat: config.get<string>('reportFormat', 'markdown'),
-        enableOsvScan: config.get<boolean>('enableOsvScan', true),
-        maxHistoryItems: config.get<number>('maxHistoryItems', 10),
+        enableOsvScan: config.get<boolean>('enableOsvScan', false),
+        enableGithubLookup: config.get<boolean>('enableGithubLookup', false),
+        maxHistoryItems: historyLimit(),
       },
     });
   }
 
   addHistoryEntry(summary: SecuritySummary): void {
-    const history = this.getHistory();
+    const history = this.getHistory().map((entry) => ({ ...entry }));
 
     for (const entry of history) {
       if (entry.id && !entry.id.startsWith('ShieldX-')) {
@@ -288,7 +366,11 @@ export class DashboardProvider implements WebviewViewProvider {
     }
 
     const scannedAt = summary.scannedAt || new Date().toISOString();
-    const newId = getShortScanId(scannedAt);
+    const baseId = getShortScanId(scannedAt);
+    let newId = baseId;
+    let suffix = 1;
+    while (history.some((entry) => entry.id === newId))
+      newId = baseId + '-' + ++suffix;
     history.unshift({
       id: newId,
       time: scannedAt,
@@ -302,8 +384,7 @@ export class DashboardProvider implements WebviewViewProvider {
       summary: stripIcons(summary),
     });
 
-    const config = workspace.getConfiguration(EXT_CONFIG.name.toLowerCase());
-    const maxHistoryItems = config.get<number>('maxHistoryItems', 10);
+    const maxHistoryItems = historyLimit();
     this.setHistory(history.slice(0, maxHistoryItems));
   }
 
@@ -315,15 +396,17 @@ export class DashboardProvider implements WebviewViewProvider {
     const sanitized = this.sanitizeHistory(history);
     void this._context.globalState.update(HISTORY_KEY, sanitized);
     if (this._view) {
-      this._view.webview.postMessage({ type: 'history', history: sanitized });
+      this._view.webview.postMessage({
+        type: 'history',
+        history: dashboardHistory(sanitized),
+      });
     }
   }
 
   private sanitizeHistory(history: unknown): ScanHistoryEntry[] {
     if (!Array.isArray(history)) return [];
 
-    const config = workspace.getConfiguration(EXT_CONFIG.name.toLowerCase());
-    const maxHistoryItems = config.get<number>('maxHistoryItems', 10);
+    const maxHistoryItems = historyLimit();
 
     return history
       .filter(
@@ -345,7 +428,10 @@ export class DashboardProvider implements WebviewViewProvider {
     void writeScanState(this._context, nextSummary);
     this._onCacheStateChanged?.(nextSummary);
     if (this._view) {
-      this._view.webview.postMessage({ type: 'scanResult', data: nextSummary });
+      this._view.webview.postMessage({
+        type: 'scanResult',
+        data: dashboardData(nextSummary),
+      });
     }
   }
 
@@ -367,11 +453,14 @@ export class DashboardProvider implements WebviewViewProvider {
   }
 
   private executeClearHistoryEntry(id: string): void {
-    const history = this.getHistory().filter(
-      (entry) => (entry.id || entry.time) !== id,
+    const existing = this.getHistory();
+    const index = existing.findIndex(
+      (entry) => (entry.id || entry.time) === id,
     );
+    if (index < 0) return;
+    const history = existing.filter((_, i) => i !== index);
     this.setHistory(history);
-    this.syncCurrentScanStateFromHistory(history);
+    if (index === 0) this.syncCurrentScanStateFromHistory(history);
     if (this._view) {
       this._view.webview.postMessage({ type: 'historyEntryCleared', id });
     }
