@@ -167,7 +167,7 @@ async function loadExtensionRuntime(options: {
     subscriptions: [] as Array<{ dispose: () => void }>,
     globalState: {
       get: vi.fn((key: string, fallback?: unknown) =>
-        key in globalStore ? globalStore.get(key) : fallback,
+        globalStore.has(key) ? globalStore.get(key) : fallback,
       ),
       update: vi.fn(async (key: string, value: unknown) => {
         globalStore.set(key, value);
@@ -183,9 +183,17 @@ async function loadExtensionRuntime(options: {
     asAbsolutePath: (p: string) => path.join('/tmp/ext', p),
   } as any;
 
-  extension.activate(context);
+  await extension.activate(context);
 
-  return { extension, context, posted, registeredCommands, viewProvider };
+  return {
+    extension,
+    context,
+    posted,
+    registeredCommands,
+    viewProvider,
+    vscodeMock,
+    configValues,
+  };
 }
 
 describe('extension runtime smoke', () => {
@@ -274,6 +282,7 @@ describe('extension runtime smoke', () => {
       reports: Array<{ id: string; riskLevel: string }>;
     };
     expect(summary.totalExtensions).toBe(1);
+    expect(JSON.stringify(summary)).not.toContain(dir);
     expect(summary.reports[0].id).toBe('test-publisher.scan-ext');
   });
 

@@ -1,3 +1,5 @@
+import { readPolicyFile, writePolicyFile } from './utils/policy';
+import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { DashboardProvider } from './dashboard/dashboard-provider';
@@ -9,11 +11,12 @@ import {
   generateSarifReport,
 } from './reports/markdown-report';
 import { isPdfExportAvailable, renderHtmlToPdf } from './reports/pdf-report';
-import { scanAllExtensions, scanExtension } from './scanner/extension-scanner';
+import { scanAllExtensions } from './scanner/extension-scanner';
 import { resolveUserPatterns } from './rules/default-patterns';
-import { withResolvedIcons } from './utils/icon-resolver';
+import { clearIconCache, withResolvedIcons } from './utils/icon-resolver';
 import { compareScans } from './scanner/history-comparison';
 import {
+  ExcludePresetId,
   ScanHistoryEntry,
   SecuritySummary,
   ShieldXPolicy,
@@ -22,15 +25,11 @@ import {
 import { InstalledExtension } from './utils/extension-utils';
 import { getInstalledExtensions } from './utils/vscode-extension-list';
 import { formatDateStamp, formatDateTime } from './utils/date-format';
-import {
-  fileExistsAsync,
-  readJsonFileAsync,
-  writeJsonFileAsync,
-} from './utils/file-utils';
+import { fileExistsAsync } from './utils/file-utils';
 import { info, warn, disposeLogger } from './utils/logger';
-import { isCancellationError } from './utils/cancellation';
+import { isCancellationError, throwIfCancelled } from './utils/cancellation';
 import { getShortScanId } from './utils/scan-id';
-import { stripIcons } from './utils/summary-utils';
+import { sanitizeLegacyScan, stripIcons } from './utils/summary-utils';
 import {
   CACHE_KEY,
   CACHE_VERSION,
@@ -40,7 +39,8 @@ import {
 import { EXT_CONFIG } from './config';
 
 let dashboardProvider: DashboardProvider;
-let previousExtensionIds: Set<string> = new Set();
+let previousExtensionIds = new Map<string, string>();
+let pendingChange = false;
 let activeScanCancellation: vscode.CancellationTokenSource | undefined;
 let extensionChangeTimeout: NodeJS.Timeout | undefined;
 let startupScanTimeout: NodeJS.Timeout | undefined;
@@ -84,6 +84,35 @@ export async function activate(
   context: vscode.ExtensionContext,
 ): Promise<void> {
   info(`${EXT_CONFIG.name} activated`);
+  cachedScan = undefined;
+  const privacyKey = 'shieldx.historyPrivacyVersion';
+  if (context.globalState.get<number>(privacyKey, 0) < 1) {
+    const history = context.globalState.get<ScanHistoryEntry[]>(
+      HISTORY_KEY,
+      [],
+    );
+    if (Array.isArray(history) && history.length) {
+      await context.globalState.update(
+        HISTORY_KEY,
+        history.map((entry) =>
+          Array.isArray(entry?.summary?.reports)
+            ? { ...entry, summary: sanitizeLegacyScan(entry.summary) }
+            : entry,
+        ),
+      );
+    }
+    const last = readScanState(context);
+    if (last && Array.isArray(last.reports))
+      await writeScanState(context, sanitizeLegacyScan(last));
+    await context.globalState.update(privacyKey, 1);
+  }
+  const legacyCache = path.join(
+    context.globalStorageUri.fsPath,
+    'scan-cache.json',
+  );
+  void fs.promises.unlink(legacyCache).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') warn('Unable to remove obsolete scan cache.');
+  });
 
   const welcomeShown = context.globalState.get<boolean>(
     WELCOME_SHOWN_KEY,
@@ -98,10 +127,14 @@ export async function activate(
     context,
     () => clearPersistedScanState(context),
     (summary) => {
+      if (summary)
+        previousExtensionIds = new Map(
+          summary.reports.map((ext) => [ext.id, ext.version]),
+        );
       cachedScan = summary
         ? {
             summary,
-            previousIds: [...previousExtensionIds],
+            previousIds: [...previousExtensionIds.keys()],
             version: CACHE_VERSION,
           }
         : null;
@@ -132,11 +165,7 @@ export async function activate(
   context.subscriptions.push(
     vscode.commands.registerCommand(
       `${EXT_CONFIG.name.toLowerCase()}.openDashboard`,
-      () => {
-        vscode.commands.executeCommand(
-          `${EXT_CONFIG.name.toLowerCase()}.scanExtensions`,
-        );
-      },
+      focusSidebar,
     ),
   );
 
@@ -220,9 +249,8 @@ export async function activate(
     vscode.commands.registerCommand(
       `${EXT_CONFIG.name.toLowerCase()}.rescanExtension`,
       async () => {
-        vscode.commands.executeCommand(
-          `${EXT_CONFIG.name.toLowerCase()}.scanExtensions`,
-        );
+        const ext = await pickExtension();
+        if (ext) await runScan(context, { ids: new Set([ext.id]) });
       },
     ),
   );
@@ -244,7 +272,11 @@ export async function activate(
         if (!ext) return;
         const policy = (await loadPolicy()) || { allowedExtensions: [] };
         if (!policy.allowedExtensions) policy.allowedExtensions = [];
-        if (!policy.allowedExtensions.includes(ext.id)) {
+        if (
+          !policy.allowedExtensions.some(
+            (id) => id.toLowerCase() === ext.id.toLowerCase(),
+          )
+        ) {
           policy.allowedExtensions.push(ext.id);
           await writePolicy(policy);
           vscode.window.showInformationMessage(
@@ -267,7 +299,11 @@ export async function activate(
         if (!ext) return;
         const policy = (await loadPolicy()) || { blockedExtensions: [] };
         if (!policy.blockedExtensions) policy.blockedExtensions = [];
-        if (!policy.blockedExtensions.includes(ext.id)) {
+        if (
+          !policy.blockedExtensions.some(
+            (id) => id.toLowerCase() === ext.id.toLowerCase(),
+          )
+        ) {
           policy.blockedExtensions.push(ext.id);
           await writePolicy(policy);
           vscode.window.showWarningMessage(
@@ -307,23 +343,28 @@ export async function activate(
     vscode.commands.registerCommand(
       `${EXT_CONFIG.name.toLowerCase()}.scanVulnerabilities`,
       async () => {
-        vscode.window.showInformationMessage(
-          `${EXT_CONFIG.name}: OSV scan will run on next extension scan.`,
-        );
-
-        await runScan(context);
+        if (
+          vscode.workspace
+            .getConfiguration('shieldx')
+            .get<boolean>('enableOsvScan', false) !== true
+        ) {
+          const action = await vscode.window.showInformationMessage(
+            'Send runtime dependency names and versions to OSV.dev for this scan?',
+            { modal: true },
+            'Scan once',
+          );
+          if (action !== 'Scan once') return;
+        }
+        await runScan(context, { osv: true });
       },
     ),
   );
 
   const cached = await loadFromCache(context);
-  const currentExtensionIds = getInstalledExtensions().map((e) => e.id);
-
-  if (cached && cached.previousIds.length > 0) {
-    previousExtensionIds = new Set(cached.previousIds);
-  } else {
-    previousExtensionIds = new Set(currentExtensionIds);
-  }
+  const installed = getInstalledExtensions();
+  previousExtensionIds = new Map(
+    (cached?.summary.reports ?? installed).map((ext) => [ext.id, ext.version]),
+  );
 
   const autoScan = vscode.workspace
     .getConfiguration(EXT_CONFIG.name.toLowerCase())
@@ -340,8 +381,8 @@ export async function activate(
     // Extensions can be installed while the editor is closed. The cached id
     // list is the baseline, so an incremental scan can pick those up.
     const changedWhileClosed =
-      currentExtensionIds.length !== previousExtensionIds.size ||
-      currentExtensionIds.some((id) => !previousExtensionIds.has(id));
+      installed.length !== previousExtensionIds.size ||
+      installed.some((ext) => previousExtensionIds.get(ext.id) !== ext.version);
     if (changedWhileClosed) {
       startupScanTimeout = setTimeout(() => {
         startupScanTimeout = undefined;
@@ -379,6 +420,8 @@ export function deactivate(): void {
     clearTimeout(startupScanTimeout);
     startupScanTimeout = undefined;
   }
+  pendingChange = false;
+  activeScanCancellation?.cancel();
   activeScanCancellation?.dispose();
   activeScanCancellation = undefined;
   info(`${EXT_CONFIG.name} deactivated`);
@@ -410,14 +453,23 @@ function getUserPatternOptions(): {
   const patternConfig = vscode.workspace.getConfiguration(
     EXT_CONFIG.name.toLowerCase(),
   );
+  const readList = (key: string): string[] => {
+    const values = patternConfig.get<unknown>(key, []);
+    if (!Array.isArray(values)) return [];
+    return values
+      .filter(
+        (item): item is string =>
+          typeof item === 'string' && !!item.trim() && item.length <= 256,
+      )
+      .slice(0, 32);
+  };
   const resolved = resolveUserPatterns({
     patternMode:
-      patternConfig.get<'override' | 'append'>('patternMode', 'override') ??
-      'override',
-    patterns: patternConfig.get<string[]>('patterns', []) ?? [],
-    excludePatterns: patternConfig.get<string[]>('excludePatterns', []) ?? [],
-    excludePresetIds: (patternConfig.get<string[]>('excludePresetIds', []) ??
-      []) as never,
+      patternConfig.get<'override' | 'append'>('patternMode', 'append') ??
+      'append',
+    patterns: readList('patterns'),
+    excludePatterns: readList('excludePatterns'),
+    excludePresetIds: readList('excludePresetIds') as ExcludePresetId[],
   });
   return {
     patterns: resolved.patterns,
@@ -426,7 +478,10 @@ function getUserPatternOptions(): {
   };
 }
 
-async function runScan(context: vscode.ExtensionContext): Promise<void> {
+async function runScan(
+  context: vscode.ExtensionContext,
+  options: { ids?: Set<string>; osv?: boolean } = {},
+): Promise<void> {
   const config = vscode.workspace.getConfiguration(
     EXT_CONFIG.name.toLowerCase(),
   );
@@ -439,6 +494,7 @@ async function runScan(context: vscode.ExtensionContext): Promise<void> {
     return;
   }
 
+  clearIconCache();
   dashboardProvider.sendScanStart();
   activeScanCancellation = new vscode.CancellationTokenSource();
 
@@ -457,21 +513,54 @@ async function runScan(context: vscode.ExtensionContext): Promise<void> {
 
         const prevSummary = (await loadFromCache(context))?.summary || null;
 
-        const policy = await loadPolicy();
+        const policy = await loadPolicy().catch(() => {
+          vscode.window.showWarningMessage(
+            'ShieldX could not read .shieldx.json. Policy checks skipped. Check the file and scan again.',
+          );
+          return null;
+        });
 
+        const subset =
+          options.ids && prevSummary
+            ? extensions.filter(
+                (ext) =>
+                  options.ids!.has(ext.id) ||
+                  previousExtensionIds.get(ext.id) !== ext.version,
+              )
+            : extensions;
         const summary = await scanAllExtensions(
-          extensions,
+          subset,
           (current, total, name) => {
             const pct = Math.round((current / total) * 100);
             dashboardProvider.sendProgress(pct, `Scanning ${name}...`);
           },
           scanToken,
           {
-            osvEnabled: config.get<boolean>('enableOsvScan', true),
+            osvEnabled:
+              options.osv ??
+              config.get<boolean>('enableOsvScan', false) === true,
             ...getUserPatternOptions(),
           },
         );
 
+        throwIfCancelled(scanToken);
+        const scanned = summary.reports;
+        if (subset !== extensions && prevSummary) {
+          const retained = new Set(extensions.map((ext) => ext.id));
+          for (const report of scanned) retained.delete(report.id);
+          summary.reports = [
+            ...scanned,
+            ...prevSummary.reports.filter((report) => retained.has(report.id)),
+          ].sort((a, b) => b.riskScore - a.riskScore);
+          summary.totalExtensions = summary.reports.length;
+          summary.lowRisk =
+            summary.moderateRisk =
+            summary.highRisk =
+            summary.criticalRisk =
+              0;
+          for (const report of summary.reports)
+            summary[`${report.riskLevel}Risk`]++;
+        }
         const diff = compareScans(prevSummary, summary);
         info(`Scan diff: ${diff.summary}`);
         if (diff.riskLevelChanges.length > 0) {
@@ -488,7 +577,9 @@ async function runScan(context: vscode.ExtensionContext): Promise<void> {
 
         // Keep the id baseline in sync before persisting, otherwise the cached
         // id list lags one scan behind and offline changes get missed.
-        previousExtensionIds = new Set(extensions.map((e) => e.id));
+        previousExtensionIds = new Map(
+          extensions.map((ext) => [ext.id, ext.version]),
+        );
 
         await saveToCache(context, summary);
         dashboardProvider.addHistoryEntry(summary);
@@ -506,26 +597,16 @@ async function runScan(context: vscode.ExtensionContext): Promise<void> {
         const msg = `Scanned ${summary.totalExtensions} extensions: ${summary.lowRisk} low, ${summary.moderateRisk} moderate, ${summary.highRisk} high, ${summary.criticalRisk} critical`;
         info(msg);
 
-        if (summary.highRisk > 0 || summary.criticalRisk > 0) {
-          const warnOnHigh = config.get<boolean>('warnOnHighRisk', true);
-          const minLevel = config.get<string>('minimumWarningLevel', 'high');
-
-          if (warnOnHigh) {
-            const levels = ['moderate', 'high', 'critical'];
-            const minIdx = levels.indexOf(minLevel);
-
-            const shouldWarn =
-              (minIdx <= levels.indexOf('moderate') &&
-                summary.moderateRisk > 0) ||
-              (minIdx <= levels.indexOf('high') && summary.highRisk > 0) ||
-              (minIdx <= levels.indexOf('critical') &&
-                summary.criticalRisk > 0);
-
-            if (shouldWarn) {
-              shouldOfferSidebar = true;
-              riskyExtensionCount = summary.highRisk + summary.criticalRisk;
-            }
-          }
+        if (config.get<boolean>('warnOnHighRisk', true)) {
+          const levels = ['low', 'moderate', 'high', 'critical'];
+          const threshold = levels.indexOf(
+            config.get<string>('minimumWarningLevel', 'high'),
+          );
+          riskyExtensionCount = scanned.filter(
+            (r) =>
+              levels.indexOf(r.riskLevel) >= (threshold > 0 ? threshold : 2),
+          ).length;
+          shouldOfferSidebar = riskyExtensionCount > 0;
         }
 
         info(
@@ -542,6 +623,7 @@ async function runScan(context: vscode.ExtensionContext): Promise<void> {
       );
     } else {
       const message = err instanceof Error ? err.message : String(err);
+      dashboardProvider.sendScanCancelled();
       warn(`Scan failed: ${message}`);
       vscode.window.showErrorMessage(
         `${EXT_CONFIG.name}: Scan failed. ${message}`,
@@ -551,6 +633,10 @@ async function runScan(context: vscode.ExtensionContext): Promise<void> {
     activeScanCancellation?.dispose();
     activeScanCancellation = undefined;
     dashboardProvider.sendScanEnd();
+    if (pendingChange) {
+      pendingChange = false;
+      void checkForNewExtensions(context);
+    }
   }
 
   if (shouldOfferSidebar) {
@@ -567,138 +653,18 @@ async function runScan(context: vscode.ExtensionContext): Promise<void> {
 async function checkForNewExtensions(
   context: vscode.ExtensionContext,
 ): Promise<void> {
-  const currentExtensions = getInstalledExtensions();
-  const currentIds = new Set(currentExtensions.map((e) => e.id));
-
-  const newIds: string[] = [];
-  for (const id of currentIds) {
-    if (!previousExtensionIds.has(id)) {
-      newIds.push(id);
-    }
+  if (activeScanCancellation) {
+    pendingChange = true;
+    return;
   }
-
-  const removedIds: string[] = [];
-  for (const id of previousExtensionIds) {
-    if (!currentIds.has(id)) {
-      removedIds.push(id);
-    }
-  }
-
-  if (newIds.length > 0 || removedIds.length > 0) {
-    info(
-      `Extension changes detected: ${newIds.length} new, ${removedIds.length} removed.`,
-    );
-
-    const stored = await loadFromCache(context);
-    const summary = stored ? stored.summary : null;
-
-    if (summary) {
-      let newReports: import('./types').ExtensionSecurityReport[] = [];
-      if (newIds.length > 0) {
-        const newIdSet = new Set(newIds);
-        const osvEnabled = vscode.workspace
-          .getConfiguration(EXT_CONFIG.name.toLowerCase())
-          .get<boolean>('enableOsvScan', true);
-        try {
-          await vscode.window.withProgress(
-            {
-              location: vscode.ProgressLocation.Notification,
-              title: `${EXT_CONFIG.name}: Scanning new extensions...`,
-              cancellable: true,
-            },
-            async (_progress, token) => {
-              const scanPromise = Promise.all(
-                currentExtensions
-                  .filter((ext) => newIdSet.has(ext.id))
-                  .map((ext) => scanExtension(ext, token, { osvEnabled })),
-              );
-              newReports = await scanPromise;
-            },
-          );
-        } catch (err) {
-          if (
-            isCancellationError(err) ||
-            err instanceof vscode.CancellationError
-          ) {
-            info(`${EXT_CONFIG.name}: Incremental scan cancelled.`);
-            return;
-          }
-          const message = err instanceof Error ? err.message : String(err);
-          warn(`Incremental scan failed: ${message}`);
-          vscode.window.showErrorMessage(
-            `${EXT_CONFIG.name}: Incremental scan failed. ${message}`,
-          );
-          return;
-        }
-      }
-
-      if (removedIds.length > 0) {
-        const removedIdSet = new Set(removedIds);
-        summary.reports = summary.reports.filter(
-          (r) => !removedIdSet.has(r.id),
-        );
-      }
-
-      if (newReports.length > 0) {
-        const newReportIds = new Set(newReports.map((r) => r.id));
-        summary.reports = [
-          ...newReports,
-          ...summary.reports.filter((r) => !newReportIds.has(r.id)),
-        ];
-      }
-
-      summary.totalExtensions = summary.reports.length;
-      let lowRisk = 0;
-      let moderateRisk = 0;
-      let highRisk = 0;
-      let criticalRisk = 0;
-      for (const report of summary.reports) {
-        if (report.riskLevel === 'critical') criticalRisk++;
-        else if (report.riskLevel === 'high') highRisk++;
-        else if (report.riskLevel === 'moderate') moderateRisk++;
-        else lowRisk++;
-      }
-      summary.lowRisk = lowRisk;
-      summary.moderateRisk = moderateRisk;
-      summary.highRisk = highRisk;
-      summary.criticalRisk = criticalRisk;
-      summary.scannedAt = new Date().toISOString();
-      summary.reports.sort((a, b) => b.riskScore - a.riskScore);
-
-      await saveToCache(context, summary);
-      dashboardProvider.updateResult(summary);
-
-      const config = vscode.workspace.getConfiguration(
-        EXT_CONFIG.name.toLowerCase(),
-      );
-      const warnOnHigh = config.get<boolean>('warnOnHighRisk', true);
-      if (warnOnHigh && newReports.length > 0) {
-        const riskyNew = newReports.filter(
-          (r) => r.riskLevel === 'high' || r.riskLevel === 'critical',
-        );
-        if (riskyNew.length > 0) {
-          const details = riskyNew
-            .map(
-              (ext) =>
-                `"${ext.displayName || ext.name}" (${toTitleCase(ext.riskLevel)}, score ${ext.riskScore})`,
-            )
-            .join(', ');
-          const action = await vscode.window.showWarningMessage(
-            `${EXT_CONFIG.name}: ${riskyNew.length} new extension(s) flagged: ${details}.`,
-            'Show in Sidebar',
-            'Dismiss',
-          );
-          if (action === 'Show in Sidebar') {
-            focusSidebar();
-          }
-        }
-      }
-    } else {
-      await runScan(context);
-    }
-
-    previousExtensionIds = currentIds;
-  }
+  const installed = getInstalledExtensions();
+  const ids = new Set(
+    installed
+      .filter((ext) => previousExtensionIds.get(ext.id) !== ext.version)
+      .map((ext) => ext.id),
+  );
+  if (ids.size || installed.length !== previousExtensionIds.size)
+    await runScan(context, { ids });
 }
 
 async function exportReport(
@@ -710,15 +676,11 @@ async function exportReport(
     EXT_CONFIG.name.toLowerCase(),
   );
   const fmt = format || config.get<string>('reportFormat', 'markdown');
-  const configuredPdfBrowserPath =
-    config.get<string>('pdfBrowserPath')?.trim() || undefined;
-
-  // Reports restored from history or the cache keep the icon path but not the
-  // payload: resolve the icons so exports look the same as a live scan.
-  const exportSummary: SecuritySummary = {
-    ...summary,
-    reports: summary.reports.map((report) => withResolvedIcons(report)),
-  };
+  if (!['markdown', 'json', 'csv', 'sarif', 'html', 'pdf'].includes(fmt)) {
+    vscode.window.showErrorMessage('Unknown report format.');
+    return;
+  }
+  const configuredPdfBrowserPath = getPdfBrowserPath();
 
   const extMap: Record<string, string> = {
     markdown: 'md',
@@ -758,6 +720,13 @@ async function exportReport(
   if (!uri) return;
 
   try {
+    const exportSummary =
+      actualFormat === 'html' || actualFormat === 'pdf'
+        ? {
+            ...summary,
+            reports: summary.reports.map(withResolvedIcons),
+          }
+        : summary;
     let content: string;
     switch (actualFormat) {
       case 'json':
@@ -810,12 +779,17 @@ async function exportReport(
   }
 }
 
+function getPdfBrowserPath(): string | undefined {
+  const value = vscode.workspace
+    .getConfiguration('shieldx')
+    .inspect<string>('pdfBrowserPath')?.globalValue;
+  return typeof value === 'string' && path.isAbsolute(value.trim())
+    ? value.trim()
+    : undefined;
+}
+
 async function pickExportFormat(): Promise<string | undefined> {
-  const configuredPdfBrowserPath =
-    vscode.workspace
-      .getConfiguration(EXT_CONFIG.name.toLowerCase())
-      .get<string>('pdfBrowserPath')
-      ?.trim() || undefined;
+  const configuredPdfBrowserPath = getPdfBrowserPath();
   const pdfAvailable = isPdfExportAvailable(configuredPdfBrowserPath);
   const items: Array<vscode.QuickPickItem & { format: string }> = [
     {
@@ -904,16 +878,7 @@ async function loadPolicy(): Promise<ShieldXPolicy | null> {
   const workspaceFolders = vscode.workspace.workspaceFolders;
   if (!workspaceFolders || workspaceFolders.length === 0) return null;
 
-  for (const folder of workspaceFolders) {
-    const policyPath = path.join(
-      folder.uri.fsPath,
-      `.${EXT_CONFIG.name.toLowerCase()}.json`,
-    );
-    const policy = await readJsonFileAsync<ShieldXPolicy>(policyPath);
-    if (policy) return policy;
-  }
-
-  return null;
+  return readPolicyFile(workspaceFolders[0].uri.fsPath);
 }
 
 async function pickExtension(): Promise<InstalledExtension | undefined> {
@@ -938,13 +903,13 @@ async function writePolicy(policy: ShieldXPolicy): Promise<void> {
     vscode.window.showErrorMessage(
       'Open a workspace first to manage policies.',
     );
-    return;
+    throw new Error('No workspace open');
   }
   const policyPath = path.join(
     workspaceFolders[0].uri.fsPath,
     `.${EXT_CONFIG.name.toLowerCase()}.json`,
   );
-  await writeJsonFileAsync(policyPath, policy);
+  await writePolicyFile(workspaceFolders[0].uri.fsPath, policy);
   vscode.window.showInformationMessage(`Policy saved to ${policyPath}`);
 }
 
@@ -955,18 +920,22 @@ function checkPolicyCompliance(
   const issues: string[] = [];
 
   if (policy.blockedExtensions) {
-    const blocked = new Set(policy.blockedExtensions);
+    const blocked = new Set(
+      policy.blockedExtensions.map((id) => id.toLowerCase()),
+    );
     for (const report of summary.reports) {
-      if (blocked.has(report.id)) {
+      if (blocked.has(report.id.toLowerCase())) {
         issues.push(`BLOCKED extension installed: ${report.id}`);
       }
     }
   }
 
   if (policy.allowedExtensions && policy.allowedExtensions.length > 0) {
-    const allowed = new Set(policy.allowedExtensions);
+    const allowed = new Set(
+      policy.allowedExtensions.map((id) => id.toLowerCase()),
+    );
     for (const report of summary.reports) {
-      if (!allowed.has(report.id)) {
+      if (!allowed.has(report.id.toLowerCase())) {
         issues.push(`Extension "${report.id}" is not in the allowlist`);
       }
     }
@@ -1059,22 +1028,12 @@ async function saveToCache(
 ): Promise<void> {
   const stored: StoredScan = {
     summary: stripIcons(summary),
-    previousIds: [...previousExtensionIds],
+    previousIds: [...previousExtensionIds.keys()],
     version: CACHE_VERSION,
   };
   cachedScan = stored;
 
   await writeScanState(context, stored.summary);
-
-  try {
-    const cachePath = path.join(
-      context.globalStorageUri.fsPath,
-      'scan-cache.json',
-    );
-    await writeJsonFileAsync(cachePath, stored);
-  } catch {
-    void 0;
-  }
 }
 
 async function clearPersistedScanState(
@@ -1106,28 +1065,13 @@ async function loadFromCache(
     return cachedScan;
   }
 
-  try {
-    const cachePath = path.join(
-      context.globalStorageUri.fsPath,
-      'scan-cache.json',
-    );
-    if (await fileExistsAsync(cachePath)) {
-      const cached = await readJsonFileAsync<StoredScan>(cachePath);
-      if (cached && cached.version === CACHE_VERSION) {
-        cachedScan = cached;
-        return cached;
-      }
-    }
-  } catch {
-    void 0;
-  }
-
   const summary = readScanState(context);
-  if (summary) {
-    cachedScan = { summary, previousIds: [], version: CACHE_VERSION };
-    return cachedScan;
-  }
-
-  cachedScan = null;
-  return null;
+  cachedScan = summary
+    ? {
+        summary,
+        previousIds: summary.reports.map((r) => r.id),
+        version: CACHE_VERSION,
+      }
+    : null;
+  return cachedScan;
 }

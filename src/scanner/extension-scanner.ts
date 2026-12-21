@@ -11,10 +11,14 @@ import {
 
 export type { ScanCoreOptions };
 
-export interface ScanOptions {
-  osvEnabled?: boolean;
-  includeNodeModules?: boolean;
-}
+export type ScanOptions = Pick<
+  ScanCoreOptions,
+  | 'osvEnabled'
+  | 'includeNodeModules'
+  | 'patterns'
+  | 'excludePatterns'
+  | 'useBuiltInPatterns'
+>;
 
 /**
  * Editor aware entry point. Reads the editor configuration once and delegates
@@ -31,8 +35,11 @@ export async function scanExtension(
 
   return scanExtensionCore(ext, {
     token,
+    ...options,
+    githubEnabled: config.get<boolean>('enableGithubLookup', false) === true,
     osvEnabled:
-      options.osvEnabled ?? config.get<boolean>('enableOsvScan', true),
+      options.osvEnabled ??
+      config.get<boolean>('enableOsvScan', false) === true,
     includeNodeModules:
       options.includeNodeModules ??
       config.get<boolean>('scanNodeModules', false),
@@ -54,8 +61,11 @@ export async function scanAllExtensions(
     onProgress,
     token,
     concurrency: DEFAULT_SCAN_CONCURRENCY,
+    ...options,
+    githubEnabled: config.get<boolean>('enableGithubLookup', false) === true,
     osvEnabled:
-      options.osvEnabled ?? config.get<boolean>('enableOsvScan', true),
+      options.osvEnabled ??
+      config.get<boolean>('enableOsvScan', false) === true,
     includeNodeModules:
       options.includeNodeModules ??
       config.get<boolean>('scanNodeModules', false),

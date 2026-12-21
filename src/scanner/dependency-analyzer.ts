@@ -31,7 +31,7 @@ export async function analyzeDependencies(
     riskFactors.push({
       id: `vuln-${dep.name}`,
       title: `Vulnerable dependency: ${dep.name}`,
-      description: `${vuln.description} (installed: ${dep.version}, fixed: ${vuln.versionRange})`,
+      description: `${vuln.description} Declared version: ${dep.version}. Affected range: ${vuln.versionRange}.`,
       severity: vuln.severity,
       points:
         vuln.severity === 'critical' ? 25 : vuln.severity === 'high' ? 15 : 8,

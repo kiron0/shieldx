@@ -16,14 +16,17 @@ export function daysAgo(date: Date): number {
 }
 
 export function extractGithubRepo(npmData: RegistryRepoSource): string | null {
-  const sources = [
-    npmData.repository?.url?.match(
-      /github\.com[/:]([\w-]+\/[\w.-]+?)(?:\.git)?$/,
-    ),
-    npmData.bugs?.url?.match(/github\.com\/([\w-]+\/[\w.-]+?)\//),
-    npmData.homepage?.match(/github\.com\/([\w-]+\/[\w.-]+?)(?:\/|$)/),
-  ];
-  for (const m of sources) if (m) return m[1];
+  for (const source of [
+    npmData.repository?.url,
+    npmData.bugs?.url,
+    npmData.homepage,
+  ]) {
+    if (typeof source !== 'string') continue;
+    const match = source.match(
+      /^(?:(?:git\+)?(?:https?|git|ssh):\/\/(?:git@)?github\.com\/|git@github\.com:)([\w-]+\/[\w.-]+?)(?:\.git)?(?:[/?#]|$)/i,
+    );
+    if (match && !/\/\.{1,2}$/.test(match[1])) return match[1];
+  }
   return null;
 }
 

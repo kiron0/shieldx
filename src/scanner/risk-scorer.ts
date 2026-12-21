@@ -70,6 +70,7 @@ export function calculateRisk(
   let maxSeverityRank = 0;
   const categories = new Set<string>();
   for (const factor of riskFactors) {
+    if (factor.points === 0) continue;
     if (factor.severity === 'low') {
       lowSeverityPoints += factor.points;
     } else {
@@ -148,7 +149,13 @@ export function generateRecommendation(
 ): string {
   switch (riskLevel) {
     case 'low':
-      return 'This extension appears safe. No major suspicious behavior detected.';
+      if (
+        riskFactors.some(
+          (f) => f.id === 'partial-code-scan' || f.id === 'osv-incomplete',
+        )
+      )
+        return 'Scan incomplete. Review the coverage warnings before relying on this score.';
+      return 'No high-risk signals found in the checks performed. Review the requested capabilities.';
 
     case 'moderate':
       return 'This extension uses some sensitive APIs. Review the findings and verify the publisher is trusted.';
@@ -167,7 +174,7 @@ export function generateRecommendation(
     }
 
     case 'critical':
-      return 'This extension contains multiple critical risk indicators. Disable this extension and review manually before any use.';
+      return 'The findings indicate critical risk. Disable this extension and review manually before any use.';
   }
 }
 

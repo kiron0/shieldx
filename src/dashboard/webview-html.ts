@@ -29,7 +29,7 @@ export function generateDashboardHtml(cspSource: string): string {
       <div class="header">
         <div class="header-left">
           <div class="header-icon">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L3 7v5c0 5.25 3.75 10.25 9 11.5 5.25-1.25 9-6.25 9-11.5V7l-9-5z"/><polyline points="9 12 11 14 15 10"/></svg>
+            <svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M16 3.5 6.4 7.6v7.1c0 5.6 3.9 10.6 9.6 12.6 5.7-2 9.6-7 9.6-12.6V7.6L16 3.5Z" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/><polygon points="11.2,10.6 12.8,10.6 15.2,13 13.6,14.6 11.2,12.2" fill="#4f8ff7"/><polygon points="20.8,20.2 19.2,20.2 16.8,17.8 18.4,16.2 20.8,18.6" fill="#4f8ff7"/><polygon points="11.2,18.6 19.2,10.6 20.8,10.6 20.8,12.2 12.8,20.2 11.2,20.2" fill="currentColor"/></svg>
           </div>
           <div class="header-text">
             <h1>${title} <sub style="font-size:9px;opacity:.45;font-weight:500">v${version}</sub></h1>
@@ -70,7 +70,7 @@ export function generateDashboardHtml(cspSource: string): string {
 
       <div class="nav-tabs">
         <button class="nav-tab active" data-tab="overview" data-action="tab">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L3 7v5c0 5.25 3.75 10.25 9 11.5 5.25-1.25 9-6.25 9-11.5V7l-9-5z"/><polyline points="9 12 11 14 15 10"/></svg>
+          <svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M16 3.5 6.4 7.6v7.1c0 5.6 3.9 10.6 9.6 12.6 5.7-2 9.6-7 9.6-12.6V7.6L16 3.5Z" stroke="currentColor" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/><polygon points="11.2,10.6 12.8,10.6 15.2,13 13.6,14.6 11.2,12.2" fill="currentColor"/><polygon points="20.8,20.2 19.2,20.2 16.8,17.8 18.4,16.2 20.8,18.6" fill="currentColor"/><polygon points="11.2,18.6 19.2,10.6 20.8,10.6 20.8,12.2 12.8,20.2 11.2,20.2" fill="currentColor"/></svg>
           <span>Overview</span>
         </button>
         <button class="nav-tab" data-tab="extensions" data-action="tab">
@@ -160,7 +160,7 @@ export function generateDashboardHtml(cspSource: string): string {
           </div>
           <div id="empty-state" class="empty-state">
             <div class="empty-state-icon">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L3 7v5c0 5.25 3.75 10.25 9 11.5 5.25-1.25 9-6.25 9-11.5V7l-9-5z"/><polyline points="9 12 11 14 15 10"/></svg>
+              <svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M16 3.5 6.4 7.6v7.1c0 5.6 3.9 10.6 9.6 12.6 5.7-2 9.6-7 9.6-12.6V7.6L16 3.5Z" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/><polygon points="11.2,10.6 12.8,10.6 15.2,13 13.6,14.6 11.2,12.2" fill="#4f8ff7"/><polygon points="20.8,20.2 19.2,20.2 16.8,17.8 18.4,16.2 20.8,18.6" fill="#4f8ff7"/><polygon points="11.2,18.6 19.2,10.6 20.8,10.6 20.8,12.2 12.8,20.2 11.2,20.2" fill="currentColor"/></svg>
             </div>
             <p class="empty-state-title">Ready to Scan</p>
             <p class="empty-state-sub">Click <strong>Scan Now</strong> to analyze your extensions for security risks.</p>
@@ -452,8 +452,12 @@ export function generateDashboardHtml(cspSource: string): string {
                 <div class="setting-info"><span class="setting-label">Scan node_modules</span><span class="setting-desc">Deep scan node_modules inside extensions (slower)</span></div>
                 <div class="toggle-switch"><input type="checkbox" id="setting-scanNodeModules" data-setting="scanNodeModules" /><span class="toggle-slider"></span></div>
               </label>
+              <label class="setting-row" for="setting-github">
+                <div class="setting-info"><span class="setting-label">GitHub reputation</span><span class="setting-desc">Send eligible repository names to GitHub</span></div>
+                <div class="toggle-switch"><input type="checkbox" id="setting-github" data-setting="enableGithubLookup" /><span class="toggle-slider"></span></div>
+              </label>
               <label class="setting-row" for="setting-enableOsv">
-                <div class="setting-info"><span class="setting-label">Enable OSV vulnerability scan</span><span class="setting-desc">Runtime vulnerability scanning via OSV.dev API</span></div>
+                <div class="setting-info"><span class="setting-label">Enable OSV vulnerability scan</span><span class="setting-desc">Send dependency names and versions to OSV.dev</span></div>
                 <div class="toggle-switch"><input type="checkbox" id="setting-enableOsv" data-setting="enableOsvScan" /><span class="toggle-slider"></span></div>
               </label>
             </div>
@@ -522,7 +526,7 @@ export function generateDashboardHtml(cspSource: string): string {
       <div class="about-box">
         <div class="about-header">
           <div class="about-icon">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L3 7v5c0 5.25 3.75 10.25 9 11.5 5.25-1.25 9-6.25 9-11.5V7l-9-5z"/><polyline points="9 12 11 14 15 10"/></svg>
+            <svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M16 3.5 6.4 7.6v7.1c0 5.6 3.9 10.6 9.6 12.6 5.7-2 9.6-7 9.6-12.6V7.6L16 3.5Z" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/><polygon points="11.2,10.6 12.8,10.6 15.2,13 13.6,14.6 11.2,12.2" fill="#4f8ff7"/><polygon points="20.8,20.2 19.2,20.2 16.8,17.8 18.4,16.2 20.8,18.6" fill="#4f8ff7"/><polygon points="11.2,18.6 19.2,10.6 20.8,10.6 20.8,12.2 12.8,20.2 11.2,20.2" fill="currentColor"/></svg>
           </div>
           <div>
             <div class="about-title">${title} <sub style="font-size:8px;opacity:.45;font-weight:500">v${version}</sub></div>

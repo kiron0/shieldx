@@ -1,3 +1,4 @@
+import { randomBytes } from 'crypto';
 export function getDashboardStyles(): string {
   return `
     *{box-sizing:border-box;margin:0;padding:0}
@@ -24,8 +25,8 @@ export function getDashboardStyles(): string {
     .header{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px;padding-bottom:10px;border-bottom:1px solid var(--border);position:relative}
     .header::after{content:'';position:absolute;bottom:-1px;left:0;width:60px;height:2px;background:linear-gradient(90deg,var(--accent),transparent);border-radius:1px}
     .header-left{display:flex;align-items:center;gap:10px;flex:1;min-width:0}
-    .header-icon{width:32px;height:32px;flex:0 0 32px;border-radius:9px;background:linear-gradient(135deg,var(--accent),#005a9e);display:flex;align-items:center;justify-content:center;box-shadow:0 2px 8px var(--accent-glow)}
-    .header-icon svg{width:18px;height:18px;color:var(--accent-fg)}
+    .header-icon{width:32px;height:32px;flex:0 0 32px;border-radius:9px;background:#0d131f;border:1px solid rgba(148,163,184,.18);display:flex;align-items:center;justify-content:center}
+    .header-icon svg{width:20px;height:20px;color:#f1f5f9}
     .header-text{min-width:0}
     .header h1{font-size:14px;font-weight:700;letter-spacing:.3px;line-height:1.2}
     .header-slogan{font-size:10px;opacity:.45;letter-spacing:.5px;text-transform:uppercase;display:block}
@@ -242,8 +243,8 @@ export function getDashboardStyles(): string {
     .h-mini-seg:only-child{border-radius:999px}
     .about-box{border-top:1px solid var(--border);padding:10px;margin-top:2px;background:var(--card-bg);border-radius:var(--radius);border:1px solid var(--border)}
     .about-header{display:flex;align-items:center;gap:8px;margin-bottom:6px}
-    .about-icon{width:28px;height:28px;flex:0 0 28px;border-radius:7px;background:linear-gradient(135deg,var(--accent),#005a9e);display:flex;align-items:center;justify-content:center;box-shadow:0 1px 4px var(--accent-glow)}
-    .about-icon svg{width:15px;height:15px;color:var(--accent-fg)}
+    .about-icon{width:28px;height:28px;flex:0 0 28px;border-radius:7px;background:#0d131f;border:1px solid rgba(148,163,184,.18);display:flex;align-items:center;justify-content:center}
+    .about-icon svg{width:17px;height:17px;color:#f1f5f9}
     .about-title{font-size:11px;font-weight:700;letter-spacing:.2px}
     .about-author{font-size:10px;opacity:.5}
     .about-author a{color:var(--fg);text-decoration:none;transition:color .2s,opacity .2s;opacity:.85}
@@ -481,13 +482,13 @@ export function getDashboardScript(dateFormattersScript: string): string {
           var msg = event.data;
           if (msg.type === 'icon') { applyIcon(msg.extensionId, msg.dataUrl); return; }
           if (msg.type === 'icons') { applyIcons(msg.icons); return; }
-          if (msg.type === 'scanResult') { scanData = msg.data; updateScanLoadedState(true); renderAll(); }
+          if (msg.type === 'scanResult') { iconCache = {}; pendingIconRequests = {}; scanData = msg.data; updateScanLoadedState(true); renderAll(); }
           else if (msg.type === 'scanProgress') { updateProgress(msg.percent, msg.text); }
           else if (msg.type === 'scanStart') { shouldAutoOpenLatestHistory = true; showProgress(true); }
           else if (msg.type === 'scanCancelled') { shouldAutoOpenLatestHistory = false; }
           else if (msg.type === 'scanEnd') { showProgress(false); if (shouldAutoOpenLatestHistory) openLatestHistoryEntry(); shouldAutoOpenLatestHistory = false; }
           else if (msg.type === 'history') { scanHistory = msg.history || []; rebuildHistoryIndex(); expandedHistoryEntryId = null; updateHistoryLoadedState(true); renderHistory(); }
-          else if (msg.type === 'scanCleared') { scanData = null; expandedHistoryEntryId = null; updateScanLoadedState(true); renderAll(); renderHistory(); }
+          else if (msg.type === 'scanCleared') { scanData = null; iconCache = {}; pendingIconRequests = {}; expandedHistoryEntryId = null; updateScanLoadedState(true); renderAll(); renderHistory(); }
           else if (msg.type === 'historyEntryCleared') {
             if (expandedHistoryEntryId === msg.id) expandedHistoryEntryId = null;
             renderHistory();
@@ -556,7 +557,7 @@ export function getDashboardScript(dateFormattersScript: string): string {
         if (opts.showScore) {
           h += '<div class="ext-meta"><span class="ext-score" style="color:var(--' + escAttr(cls) + ')">' + esc(r.riskScore) + '</span><span class="status-chip ' + escAttr(cls) + '">' + titleCase(cls) + '</span></div>';
         } else {
-          h += '<span class="ext-version">' + esc(r.version) + '</span>';
+          h += '<div class="ext-meta"><span class="ext-version">' + esc(r.version) + '</span><span class="status-chip ' + escAttr(cls) + '">' + esc(titleCase(cls)) + ' ' + esc(r.riskScore) + '</span></div>';
         }
         h += '</div>';
         return h;
@@ -1121,7 +1122,7 @@ export function getDashboardScript(dateFormattersScript: string): string {
           if (filterValue !== 'all' && r.riskLevel !== filterValue) continue;
           if (!matchesReportSearch(r, normalizedSearch)) continue;
           var cls = r.riskLevel;
-          var safeId = 'history_' + r.id.replace(/[^a-zA-Z0-9]/g, '_');
+          var safeId = 'history_' + i + '_' + r.id.replace(/[^a-zA-Z0-9]/g, '_');
           html.push(buildExtItemHtml(r, { toggleAction: 'toggle-history-detail', toggleId: safeId, showScore: true, riskAccent: true }));
           html.push('<div id="detail-' + safeId + '" class="ext-detail">');
           html.push('<div class="detail-row"><span class="detail-label">Version</span><span>' + esc(r.version) + '</span></div>');
@@ -1144,7 +1145,8 @@ export function getDashboardScript(dateFormattersScript: string): string {
         h += '<div class="section-label">' + label + ' (' + items.length + ')</div>';
         for (var i = 0; i < items.length; i++) {
           var extra = i >= max ? ' ' + className + '-extra" style="display:none"' : '"';
-          h += '<div class="' + className + extra + '>' + esc(items[i].title) + '</div>';
+          var evidence = Array.isArray(items[i].evidence) ? items[i].evidence.slice(0,3).map(esc).join(', ') : '';
+          h += '<div class="' + className + extra + '><div>' + esc(items[i].title) + (evidence ? '<div style="overflow-wrap:anywhere;font-family:var(--vscode-editor-font-family)">' + evidence + '</div>' : '') + '</div></div>';
         }
         if (items.length > max) h += '<button class="show-more-btn" data-action="show-more" data-target="' + id + '">+' + (items.length - max) + ' more</button>';
         h += '</div>';
@@ -1256,11 +1258,5 @@ ${dateFormattersScript}
 }
 
 export function getDashboardNonce(): string {
-  let text = '';
-  const possible =
-    'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
-  for (let i = 0; i < 32; i++) {
-    text += possible.charAt(Math.floor(Math.random() * possible.length));
-  }
-  return text;
+  return randomBytes(24).toString('base64');
 }

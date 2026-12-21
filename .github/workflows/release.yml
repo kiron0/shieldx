@@ -31,15 +31,14 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
 
       - name: Resolve release metadata
         id: meta
         shell: bash
         run: |
           VERSION=$(node -p "require('./package.json').version")
-          NAME=$(node -p "require('./package.json').displayName || require('./package.json').name")
-          DESCRIPTION=$(node -p "require('./package.json').description || ''")
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
           TAG="v$VERSION"
           TITLE="$TAG"
 
@@ -47,9 +46,6 @@ jobs:
             echo "version=$VERSION"
             echo "tag=$TAG"
             echo "title=$TITLE"
-            echo "description<<EOF"
-            echo "$DESCRIPTION"
-            echo "EOF"
           } >> "$GITHUB_OUTPUT"
 
       - name: Check if release already exists
@@ -122,15 +118,15 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Generate release notes
+        env:
+          LAST_RELEASE: ${{ steps.release_context.outputs.previous_tag }}
         if: steps.check_release.outputs.exists == 'false'
         shell: bash
         run: |
           REPO_URL="https://github.com/${{ github.repository }}"
           CURRENT_TAG="${{ steps.meta.outputs.tag }}"
-          PREVIOUS_TAG="${{ steps.release_context.outputs.previous_tag }}"
+          PREVIOUS_TAG="$LAST_RELEASE"
           VERSION="${{ steps.meta.outputs.version }}"
-          TITLE="${{ steps.meta.outputs.title }}"
-          DESCRIPTION="${{ steps.meta.outputs.description }}"
 
           if [ -n "$PREVIOUS_TAG" ]; then
             RANGE="$PREVIOUS_TAG..${{ github.sha }}"
@@ -175,4 +171,4 @@ jobs:
             --title "${{ steps.meta.outputs.title }}" \
             --verify-tag \
             --notes-file RELEASE_NOTES.md \
-            ./*.vsix
+            "shieldx-${{ steps.meta.outputs.version }}.vsix"

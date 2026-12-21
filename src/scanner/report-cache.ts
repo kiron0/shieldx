@@ -4,7 +4,7 @@ import * as path from 'path';
 import { ExtensionSecurityReport } from '../types';
 import { InstalledExtension } from '../utils/extension-utils';
 
-const CACHE_VERSION = 4;
+const CACHE_VERSION = 5;
 
 type CacheFile = {
   version: number;
@@ -39,7 +39,7 @@ export function extensionCacheKey(ext: InstalledExtension): string {
   } catch {
     manifestMtime = 0;
   }
-  return `${ext.id}@${ext.version}:${manifestMtime}`;
+  return `${ext.installPath}:${ext.id}@${ext.version}:${manifestMtime}`;
 }
 
 export function createEmptyReportCache(): ReportCache {

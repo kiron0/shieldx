@@ -2,7 +2,7 @@
   "name": "shieldx",
   "displayName": "ShieldX - Extension Auditor",
   "description": "Scan installed extensions for security risks, suspicious behavior, and excessive permissions.",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "publisher": "thk",
   "license": "MIT",
   "icon": "assets/icon.png",
@@ -92,12 +92,14 @@
         "shieldx.autoScanOnStartup": {
           "type": "boolean",
           "default": false,
-          "description": "Automatically scan extensions on editor startup"
+          "description": "Automatically scan extensions on editor startup",
+          "scope": "machine"
         },
         "shieldx.warnOnHighRisk": {
           "type": "boolean",
           "default": true,
-          "description": "Show warning when high-risk extensions are detected"
+          "description": "Show warning when high-risk extensions are detected",
+          "scope": "machine"
         },
         "shieldx.minimumWarningLevel": {
           "type": "string",
@@ -107,12 +109,14 @@
             "high",
             "critical"
           ],
-          "description": "Minimum risk level to trigger a warning"
+          "description": "Minimum risk level to trigger a warning",
+          "scope": "machine"
         },
         "shieldx.scanNodeModules": {
           "type": "boolean",
           "default": false,
-          "description": "Scan node_modules inside extensions (may be slow)"
+          "description": "Scan node_modules inside extensions (may be slow)",
+          "scope": "machine"
         },
         "shieldx.reportFormat": {
           "type": "string",
@@ -125,24 +129,83 @@
             "csv",
             "sarif"
           ],
-          "description": "Default format for exported reports"
+          "description": "Default format for exported reports",
+          "scope": "machine"
         },
         "shieldx.pdfBrowserPath": {
           "type": "string",
           "default": "",
-          "description": "Optional absolute path to Chrome, Chromium, Edge, or Brave for exact HTML-to-PDF export"
+          "description": "Optional absolute path to Chrome, Chromium, Edge, or Brave for exact HTML-to-PDF export",
+          "scope": "machine"
         },
         "shieldx.enableOsvScan": {
           "type": "boolean",
-          "default": true,
-          "description": "Enable runtime vulnerability scanning via OSV.dev API (requires network)"
+          "default": false,
+          "description": "Send runtime dependency names and versions to OSV.dev to check for advisories.",
+          "scope": "machine"
         },
         "shieldx.maxHistoryItems": {
           "type": "integer",
           "default": 10,
           "minimum": 5,
           "maximum": 100,
-          "description": "Maximum number of history items to store"
+          "description": "Maximum number of history items to store",
+          "scope": "machine"
+        },
+        "shieldx.enableGithubLookup": {
+          "type": "boolean",
+          "scope": "machine",
+          "default": false,
+          "description": "Send eligible repository names to GitHub for publisher reputation checks."
+        },
+        "shieldx.patterns": {
+          "type": "array",
+          "scope": "machine",
+          "default": [],
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          },
+          "maxItems": 32,
+          "description": "Additional trusted regular expressions to match against source lines."
+        },
+        "shieldx.excludePatterns": {
+          "type": "array",
+          "scope": "machine",
+          "default": [],
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          },
+          "maxItems": 32,
+          "description": "Skip matching lines for custom patterns only."
+        },
+        "shieldx.excludePresetIds": {
+          "type": "array",
+          "scope": "machine",
+          "default": [],
+          "items": {
+            "type": "string",
+            "maxLength": 256,
+            "enum": [
+              "conventionalCommits",
+              "testSnapshots",
+              "lintSummaries",
+              "packageManagerAdvisories"
+            ]
+          },
+          "maxItems": 32,
+          "description": "Preset exclusions for custom patterns."
+        },
+        "shieldx.patternMode": {
+          "type": "string",
+          "scope": "machine",
+          "enum": [
+            "append",
+            "override"
+          ],
+          "default": "append",
+          "description": "Append custom patterns or replace built-in checks when custom patterns are present."
         }
       }
     }
@@ -152,7 +215,7 @@
     "vscode:prepublish": "npm run compile",
     "compile": "npm run clean && tsc -p ./",
     "watch": "tsc -watch -p ./",
-    "build": "npm run compile && vsce package --no-yarn",
+    "build": "vsce package --no-yarn",
     "package": "vsce package --no-yarn",
     "lint": "tsc --noEmit -p ./ && tsc --noEmit -p ./scripts",
     "format": "prettier --write \"**/*.{ts,tsx,json,md}\"",
@@ -163,9 +226,12 @@
   "devDependencies": {
     "@types/node": "^26.6.5",
     "@types/vscode": "~1.105.0",
-    "@vscode/vsce": "^4.0.0",
+    "@vscode/vsce": "^4.1.1",
     "prettier": "^3.9.10",
     "typescript": "^7.0.2",
     "vitest": "^5.0.5"
+  },
+  "overrides": {
+    "minimatch": "^11.0.8"
   }
 }

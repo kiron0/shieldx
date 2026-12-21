@@ -10,7 +10,7 @@ import {
   isWellKnownCategory,
   getExtensionDependencies,
 } from '../utils/extension-utils';
-import { readFileContentAsync, readFileHeadAsync } from '../utils/file-utils';
+import { resolveExtensionFile, readFileHeadAsync } from '../utils/file-utils';
 import {
   compareVersions,
   hasLicenseMetadataOrFileAsync,
@@ -40,43 +40,45 @@ const SECURITY_SENSITIVE_SETTINGS = [
   'workbench.trustedDomains',
 ];
 
-/**
- * Packages with publicly known malicious or compromised releases. The version
- * range uses the same "<fixedVersion" syntax as the known-vulnerable list.
- */
 const COMPROMISED_PACKAGES: Array<{
   name: string;
-  vulnerableRange: string;
-  severity: 'low' | 'medium' | 'high' | 'critical';
+  versions?: string[];
+  vulnerableRange?: string;
+  severity: RiskFactor['severity'];
   description: string;
 }> = [
   {
     name: 'event-stream',
-    vulnerableRange: '<3.3.6',
+    versions: ['3.3.6'],
     severity: 'critical',
     description:
-      'event-stream shipped a malicious flatmap-stream dependency in 2018 that exfiltrated wallet credentials.',
+      'This release included a malicious dependency (GHSA-mh6f-8j2x-4483).',
+  },
+  {
+    name: 'flatmap-stream',
+    severity: 'critical',
+    description:
+      'This package is classified as malicious (GHSA-mh6f-8j2x-4483).',
   },
   {
     name: 'ua-parser-js',
-    vulnerableRange: '<0.7.32',
+    versions: ['0.7.29', '0.8.0', '1.0.0'],
     severity: 'critical',
     description:
-      'ua-parser-js was compromised in 2021 with a password stealing and cryptocurrency mining payload.',
+      'This release contained embedded malware (GHSA-pjwm-rvh2-c87w).',
   },
   {
     name: 'node-ipc',
-    vulnerableRange: '<10.1.4',
+    versions: ['10.1.1', '10.1.2'],
     severity: 'critical',
     description:
-      'node-ipc was compromised in 2022 to overwrite files with a malicious proxy server.',
+      'This release included destructive code (GHSA-97m3-w2cp-4xx6).',
   },
   {
     name: 'colors',
-    vulnerableRange: '<1.4.1',
+    versions: ['1.4.1', '1.4.2', '1.4.44-liberty'],
     severity: 'high',
-    description:
-      'The colors package was hijacked in 2022 with a destructive infinite loop payload.',
+    description: 'This release can cause an infinite loop (CVE-2021-23567).',
   },
   {
     name: 'loader-utils',
@@ -151,16 +153,19 @@ export async function analyzePackage(
         description: `Extension runs a "${key}" script during installation.`,
         severity: 'medium',
         points: 12,
-        evidence: [`scripts.${key}: ${scripts[key]}`],
+        evidence: [`scripts.${key}`],
       });
       capabilities.hasInstallScripts = true;
       break;
     }
   }
 
-  const activationEvents: string[] = pkg?.activationEvents || [];
+  const activationEvents: string[] = Array.isArray(pkg?.activationEvents)
+    ? pkg.activationEvents
+    : [];
   const broadEvents = ['*', 'onStartupFinished'];
   for (const event of activationEvents) {
+    if (typeof event !== 'string') continue;
     if (broadEvents.includes(event) || event.startsWith('workspaceContains:')) {
       riskFactors.push({
         id: 'broad-activation',
@@ -175,20 +180,24 @@ export async function analyzePackage(
     }
   }
 
-  const commands = pkg?.contributes?.commands || [];
+  const commands = Array.isArray(pkg?.contributes?.commands)
+    ? pkg.contributes.commands
+    : [];
   const suspicious =
     /\b(upload|download|execute|shell|remote|token|secret|env|environment|credential|password)\b/;
   for (const cmd of commands) {
-    const title = ((cmd.title || cmd.command || '') as string).toLowerCase();
+    const label = typeof cmd?.title === 'string' ? cmd.title : cmd?.command;
+    if (typeof label !== 'string') continue;
+    const title = label.toLowerCase();
     const match = title.match(suspicious);
     if (match) {
       riskFactors.push({
         id: 'suspicious-command',
         title: 'Suspicious command name',
-        description: `Command "${cmd.title || cmd.command}" contains suspicious keyword "${match[0]}".`,
+        description: `Command "${label}" contains suspicious keyword "${match[0]}".`,
         severity: 'low',
         points: 5,
-        evidence: [cmd.command || cmd.title],
+        evidence: [typeof cmd.command === 'string' ? cmd.command : label],
       });
     }
   }
@@ -274,12 +283,18 @@ export async function analyzePackage(
   }
 
   const mainFile = pkg?.main;
-  if (mainFile && ext.installPath) {
-    const mainPath = path.join(ext.installPath, mainFile);
-    await checkMainFileSize(mainPath, riskFactors);
+  if (typeof mainFile === 'string' && ext.installPath) {
+    const mainPath = await resolveExtensionFile(ext.installPath, mainFile);
+    if (mainPath) await checkMainFileSize(mainPath, riskFactors);
   }
 
-  analyzeManifestSignals(pkg, options.vscodeVersion, riskFactors, trustSignals);
+  analyzeManifestSignals(
+    pkg,
+    extensionDeps,
+    options.vscodeVersion,
+    riskFactors,
+    trustSignals,
+  );
 
   return {
     riskFactors,
@@ -298,10 +313,7 @@ async function checkMainFileSize(
 
   // Bundled entry points can be tens of megabytes: only the head of the file
   // is needed to tell minified code from readable source.
-  const head =
-    stat.size <= MAX_MAIN_FILE_READ
-      ? await readFileContentAsync(mainPath)
-      : await readFileHeadAsync(mainPath, MAX_MAIN_FILE_READ);
+  const head = await readFileHeadAsync(mainPath, MAX_MAIN_FILE_READ);
   if (!head) return;
 
   let lineCount = 1;
@@ -329,7 +341,7 @@ async function checkMainFileSize(
       description: 'Main entry is a single minified line, hard to audit.',
       severity: 'medium',
       points: 10,
-      evidence: [mainPath],
+      evidence: [path.basename(mainPath)],
     });
   } else if (hasLongLines && lineCount < 20) {
     riskFactors.push({
@@ -338,7 +350,7 @@ async function checkMainFileSize(
       description: 'Main entry appears minified/bundled.',
       severity: 'low',
       points: 5,
-      evidence: [mainPath],
+      evidence: [path.basename(mainPath)],
     });
   }
 }
@@ -349,6 +361,7 @@ async function checkMainFileSize(
  */
 function analyzeManifestSignals(
   pkg: any,
+  extensionDeps: ExtensionDependency[],
   vscodeVersion: string | undefined,
   riskFactors: RiskFactor[],
   trustSignals: TrustSignal[],
@@ -372,7 +385,7 @@ function analyzeManifestSignals(
   }
 
   const workspaceTrust = pkg?.capabilities?.untrustedWorkspaces;
-  if (workspaceTrust === true) {
+  if (workspaceTrust === true || workspaceTrust?.supported === true) {
     riskFactors.push({
       id: 'runs-in-untrusted-workspaces',
       title: 'Runs in untrusted workspaces',
@@ -384,6 +397,7 @@ function analyzeManifestSignals(
     });
   } else if (
     workspaceTrust === false ||
+    workspaceTrust?.supported === false ||
     (workspaceTrust && workspaceTrust.supported === 'limited')
   ) {
     trustSignals.push({
@@ -455,22 +469,28 @@ function analyzeManifestSignals(
     });
   }
 
-  const runtimeDeps = new Map<string, string>();
-  for (const [name, version] of Object.entries(pkg?.dependencies || {})) {
-    runtimeDeps.set(name, String(version));
-  }
-  for (const [name, version] of Object.entries(pkg?.peerDependencies || {})) {
-    if (!runtimeDeps.has(name)) runtimeDeps.set(name, String(version));
-  }
-
+  const runtimeDeps = new Map(
+    extensionDeps
+      .filter((dep) => !dep.isDev)
+      .map((dep) => [dep.name, dep.version]),
+  );
   for (const compromised of COMPROMISED_PACKAGES) {
     const version = runtimeDeps.get(compromised.name);
     if (!version) continue;
-    if (!isVersionVulnerable(version, compromised.vulnerableRange)) continue;
+    const base = version
+      .trim()
+      .replace(/^(?:[~^]|>=?)?\s*v?/, '')
+      .split('+')[0];
+    if (compromised.versions && !compromised.versions.includes(base)) continue;
+    if (
+      compromised.vulnerableRange &&
+      !isVersionVulnerable(version, compromised.vulnerableRange)
+    )
+      continue;
     riskFactors.push({
       id: `compromised-${compromised.name}`,
-      title: `Compromised package: ${compromised.name}`,
-      description: `${compromised.description} (installed: ${version}, fixed: ${compromised.vulnerableRange})`,
+      title: `Dependency advisory: ${compromised.name}`,
+      description: `${compromised.description} Declared version: ${version}. Verify the installed version.`,
       severity: compromised.severity,
       points: compromised.severity === 'critical' ? 35 : 20,
       evidence: [`${compromised.name}@${version}`],
@@ -479,7 +499,7 @@ function analyzeManifestSignals(
 }
 
 function collectShippedSettings(pkg: any): string[] {
-  const keys: string[] = [];
+  const keys = Object.keys(pkg?.contributes?.configurationDefaults ?? {});
   const configuration = pkg?.contributes?.configuration;
   if (!configuration) return keys;
 
